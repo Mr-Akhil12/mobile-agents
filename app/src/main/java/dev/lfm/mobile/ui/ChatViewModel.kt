@@ -35,7 +35,7 @@ data class ChatState(val busy: Boolean = false, val loaded: Boolean = false,
     val textAvailable: Boolean = false, val omniAvailable: Boolean = false, val projectorAvailable: Boolean = false,
     val importTarget: String? = null, val importProgress: Int = 0, val importErrors: Map<String, String> = emptyMap(),
     val customAvailable: Boolean = false, val customName: String? = null, val customSha: String? = null, val customBytes: Long = 0,
-    val activeSlot: TextSlot = TextSlot.OFFICIAL, val activeLabel: String = "LFM3-1.7B official")
+    val activeSlot: TextSlot = TextSlot.OFFICIAL, val activeLabel: String = "LFM3-1.7B")
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
