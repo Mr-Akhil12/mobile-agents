@@ -47,6 +47,10 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_lfm_nativebridge_NativeInference_g
     } catch (const std::exception & e) { if (!env->ExceptionCheck()) fail(env, e); return nullptr; }
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_lfm_nativebridge_NativeInference_cancel(JNIEnv *, jobject) { runtime.cancel(); }
+extern "C" JNIEXPORT void JNICALL Java_dev_lfm_nativebridge_NativeInference_warm(JNIEnv * env, jobject, jstring messages, jstring tools, jboolean thinking) {
+    try { runtime.warm(utf8(env, messages), utf8(env, tools), thinking == JNI_TRUE); } catch (const std::exception & e) { fail(env, e); }
+}
+extern "C" JNIEXPORT void JNICALL Java_dev_lfm_nativebridge_NativeInference_stopWarm(JNIEnv *, jobject) { runtime.stop_warm(); }
 extern "C" JNIEXPORT void JNICALL Java_dev_lfm_nativebridge_NativeInference_unload(JNIEnv *, jobject) { runtime.unload(); }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_lfm_nativebridge_NativeInference_supportsThinking(JNIEnv * env, jobject) {

@@ -23,6 +23,8 @@ Runtime::~Runtime() { release(); }
 void Runtime::release() {
     std::vector<llama_token>().swap(cached_prompt);
     std::vector<uint8_t>().swap(cached_state);
+    std::vector<llama_token>().swap(head_prompt);
+    std::vector<uint8_t>().swap(head_state);
     templates.reset();
     if (context) llama_free(context);
     if (model) llama_model_free(model);
@@ -48,13 +50,85 @@ void Runtime::load(const std::string & path) {
         cp.n_ubatch = 256;
         cp.n_threads = std::min(4u, std::max(1u, std::thread::hardware_concurrency()));
         cp.n_threads_batch = cp.n_threads;
-        cp.abort_callback = [](void * data) { return static_cast<std::atomic<bool> *>(data)->load(); };
-        cp.abort_callback_data = &cancelled;
+        cp.abort_callback = [](void * data) { return static_cast<Runtime *>(data)->aborting(); };
+        cp.abort_callback_data = this;
         cancelled.store(false);
         context = llama_init_from_model(model, cp);
         if (!context) throw std::runtime_error("Cannot allocate native model context");
         templates = common_chat_templates_init(model, "");
     } catch (...) { release(); throw; }
+}
+common_chat_templates_inputs Runtime::make_input(const std::string & messages, const std::string & tools, bool thinking) const {
+    common_chat_templates_inputs input;
+    input.messages = common_chat_msgs_parse_oaicompat(common_json::parse(messages));
+    input.tools = common_chat_tools_parse_oaicompat(common_json::parse(tools));
+    input.enable_thinking = thinking;
+    input.reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
+    input.chat_template_kwargs["enable_thinking"] = thinking ? "true" : "false";
+    return input;
+}
+std::vector<llama_token> Runtime::tokenize(const common_chat_templates_inputs & input) const {
+    const auto * vocab = llama_model_get_vocab(model);
+    common_chat_session chat(templates.get(), vocab, input);
+    std::vector<llama_token> tokens;
+    for (const auto & part : chat.prompt().parts) {
+        auto next = common_tokenize(vocab, part.text, false, !part.is_input);
+        tokens.insert(tokens.end(), next.begin(), next.end());
+    }
+    return tokens;
+}
+// Tokens of the leading system message with the tools, as the template renders them before any user turn.
+// Empty when there is no system message or the template cannot render it alone; callers then skip the head cache.
+std::vector<llama_token> Runtime::head_tokens(const common_chat_templates_inputs & input) const {
+    if (input.messages.empty() || input.messages.front().role != "system") return {};
+    try {
+        auto head = input;
+        head.messages.resize(1);
+        head.add_generation_prompt = false;
+        return tokenize(head);
+    } catch (const std::exception &) { return {}; }
+}
+void Runtime::prefill(std::vector<llama_token> & tokens, size_t from, size_t to) {
+    for (size_t offset = from; offset < to; offset += 256) {
+        if (aborting()) throw std::runtime_error("Cancelled");
+        auto count = std::min<size_t>(256, to - offset);
+        auto batch = llama_batch_get_one(tokens.data() + offset, static_cast<int>(count));
+        if (llama_decode(context, batch) != 0) throw std::runtime_error(aborting() ? "Cancelled" : "Prompt decode failed");
+    }
+}
+// Copy the sequence state after exactly n tokens. Bounded independently of KV; process-local, never written to disk.
+bool Runtime::snapshot(std::vector<uint8_t> & state, std::vector<llama_token> & prompt, const std::vector<llama_token> & tokens, size_t n) {
+    constexpr size_t cache_limit = 128ULL * 1024 * 1024;
+    const auto size = n ? llama_state_seq_get_size(context, 0) : 0;
+    if (size && size <= cache_limit) {
+        try {
+            state.resize(size);
+            if (llama_state_seq_get_data(context, state.data(), size, 0) == size) {
+                prompt.assign(tokens.begin(), tokens.begin() + n);
+                return true;
+            }
+        } catch (const std::bad_alloc &) {}
+    }
+    state.clear(); prompt.clear();
+    return false;
+}
+void Runtime::warm(const std::string & messages, const std::string & tools, bool thinking) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!context) return;
+    warm_stop.store(false);
+    warming.store(true);
+    struct Done { std::atomic<bool> & flag; ~Done() { flag.store(false); } } done{warming};
+    auto head = head_tokens(make_input(messages, tools, thinking));
+    if (head.empty() || head == head_prompt) return;
+    llama_memory_clear(llama_get_memory(context), true);
+    try {
+        prefill(head, 0, head.size());
+        snapshot(head_state, head_prompt, head, head.size());
+    } catch (const std::exception &) {
+        // Stopped for a load/unload, or decode failed: keep no partial head.
+        head_state.clear(); head_prompt.clear();
+    }
+    llama_memory_clear(llama_get_memory(context), true);
 }
 bool Runtime::supports_thinking() {
     std::lock_guard<std::mutex> lock(mutex);
@@ -76,12 +150,7 @@ std::string Runtime::generate(const std::string & messages, const std::string & 
         if (!completed) { cached_prompt.clear(); cached_state.clear(); llama_memory_clear(llama_get_memory(context), true); }
     }};
     cancelled.store(false);
-    common_chat_templates_inputs input;
-    input.messages = common_chat_msgs_parse_oaicompat(common_json::parse(messages));
-    input.tools = common_chat_tools_parse_oaicompat(common_json::parse(tools));
-    input.enable_thinking = options.thinking;
-    input.reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
-    input.chat_template_kwargs["enable_thinking"] = options.thinking ? "true" : "false";
+    const auto input = make_input(messages, tools, options.thinking);
     const auto * vocab = llama_model_get_vocab(model);
     common_chat_session chat(templates.get(), vocab, input);
     std::vector<llama_token> tokens;
@@ -100,29 +169,26 @@ std::string Runtime::generate(const std::string & messages, const std::string & 
     const size_t prefix_end = tokens.size() - 1;
     size_t reused = 0;
     llama_memory_clear(llama_get_memory(context), true);
-    if (!cached_state.empty() && !cached_prompt.empty() && cached_prompt.size() <= prefix_end &&
-        std::equal(cached_prompt.begin(), cached_prompt.end(), tokens.begin())) {
-        if (llama_state_seq_set_data(context, cached_state.data(), cached_state.size(), 0) == cached_state.size())
-            reused = cached_prompt.size();
-        else llama_memory_clear(llama_get_memory(context), true);
+    // Prefer the last full prompt (same conversation); else the shared system+tools head (new conversation,
+    // first turn after load, or after another conversation ran).
+    auto restore = [&](const std::vector<uint8_t> & state, const std::vector<llama_token> & prompt) {
+        if (state.empty() || prompt.empty() || prompt.size() > prefix_end ||
+            !std::equal(prompt.begin(), prompt.end(), tokens.begin())) return false;
+        if (llama_state_seq_set_data(context, state.data(), state.size(), 0) == state.size()) { reused = prompt.size(); return true; }
+        llama_memory_clear(llama_get_memory(context), true);
+        return false;
+    };
+    if (!restore(cached_state, cached_prompt)) restore(head_state, head_prompt);
+    size_t done = reused;
+    const auto head = head_tokens(input);
+    if (!head.empty() && head.size() <= prefix_end && done < head.size() &&
+        std::equal(head.begin(), head.end(), tokens.begin())) {
+        prefill(tokens, done, head.size());
+        snapshot(head_state, head_prompt, tokens, head.size());
+        done = head.size();
     }
-    for (size_t offset = reused; offset < prefix_end; offset += 256) {
-        if (cancelled.load()) throw std::runtime_error("Cancelled");
-        auto count = std::min<size_t>(256, prefix_end - offset);
-        auto batch = llama_batch_get_one(tokens.data() + offset, static_cast<int>(count));
-        if (llama_decode(context, batch) != 0) throw std::runtime_error(cancelled ? "Cancelled" : "Prompt decode failed");
-    }
-    // Process-local only, never written to disk. Bounded independently of KV.
-    constexpr size_t cache_limit = 128ULL * 1024 * 1024;
-    const auto state_size = prefix_end ? llama_state_seq_get_size(context, 0) : 0;
-    if (state_size && state_size <= cache_limit) {
-        try {
-            cached_state.resize(state_size);
-            if (llama_state_seq_get_data(context, cached_state.data(), state_size, 0) == state_size)
-                cached_prompt.assign(tokens.begin(), tokens.begin() + prefix_end);
-            else { cached_state.clear(); cached_prompt.clear(); }
-        } catch (const std::bad_alloc &) { cached_state.clear(); cached_prompt.clear(); }
-    } else { cached_state.clear(); cached_prompt.clear(); }
+    prefill(tokens, done, prefix_end);
+    snapshot(cached_state, cached_prompt, tokens, prefix_end);
     if (cancelled.load()) throw std::runtime_error("Cancelled");
     auto last_batch = llama_batch_get_one(tokens.data() + prefix_end, 1);
     if (llama_decode(context, last_batch) != 0) throw std::runtime_error(cancelled ? "Cancelled" : "Prompt decode failed");
