@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import dev.lfm.mobile.tools.ScreenAccessService
 
 private class Access(val permission: String, val title: String, val why: String)
 
@@ -45,6 +46,21 @@ fun DeviceAccessDialog(onDismiss: () -> Unit) {
                         Text(if (granted) "Allowed" else "Not allowed")
                         if (!granted) TextButton(onClick = { request.launch(item.permission) }) { Text("Allow") }
                     }
+                }
+            }
+            val screen = remember(refresh) { ScreenAccessService.connected }
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Screen control", style = MaterialTheme.typography.titleSmall)
+                    Text("Lets the agent read the current screen and tap, type, scroll or go back when you ask. It also lets " +
+                        "multi-step requests open apps while Local Agents is in the background. Password fields are never read or typed.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text(if (screen) "On" else "Off")
+                    TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); refresh++ }) {
+                        Text(if (screen) "Accessibility settings" else "Turn on in accessibility settings")
+                    }
+                    if (!screen) Text("Find \"Local Agents screen control\" under installed apps. On Android 13+ (including Xiaomi HyperOS) " +
+                        "sideloaded apps may first need App info → ⋮ → Allow restricted settings.", style = MaterialTheme.typography.bodySmall)
                 }
             }
             Text("If Android stops asking, change it in app settings.", style = MaterialTheme.typography.bodySmall)

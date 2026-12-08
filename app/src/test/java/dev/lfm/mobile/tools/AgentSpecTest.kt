@@ -23,13 +23,14 @@ class AgentSpecTest {
         val defs = JSONArray(spec.definitions(ToolRegistry.IMPLEMENTED))
         val names = (0 until defs.length()).map { defs.getJSONObject(it).getJSONObject("function").getString("name") }
         assertEquals(spec.tools.map { it.name }.filter { it in ToolRegistry.IMPLEMENTED }, names)
-        assertEquals(13, names.size)
+        assertEquals(18, names.size)
         assertFalse(defs.toString().contains("risk"))
     }
     @Test fun plannedToolsAreNotExecutableYet() {
         val policy = ToolPolicy(spec, ToolRegistry.IMPLEMENTED)
-        assertThrows(IllegalArgumentException::class.java) { policy.validate("read_screen", "{}") }
-        assertThrows(IllegalArgumentException::class.java) { policy.validate("tap_element", """{"element_id":1}""") }
+        val partial = ToolPolicy(spec, setOf("get_local_time"))
+        assertThrows(IllegalArgumentException::class.java) { partial.validate("read_screen", "{}") }
+        policy.validate("tap_element", """{"element_id":1}""")
     }
     @Test fun validArgumentsForEveryArgumentShape() {
         assertEquals(mapOf("seconds" to 2700L, "label" to "Cake"), all.validate("set_timer", """{"seconds": 2700, "label": "Cake"}"""))

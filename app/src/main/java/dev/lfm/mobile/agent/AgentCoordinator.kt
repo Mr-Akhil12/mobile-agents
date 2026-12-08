@@ -8,6 +8,8 @@ import dev.lfm.mobile.inference.InferenceMetrics
 import dev.lfm.mobile.data.DEFAULT_CONVERSATION
 import android.os.SystemClock
 import dev.lfm.mobile.tools.ToolRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -63,7 +65,8 @@ class AgentCoordinator(private val dao: MessageDao, private val tools: ToolRegis
                     val fn = call.getJSONObject("function")
                     val name = fn.getString("name")
                     status("Using tool: $name")
-                    val result = tools.execute(name, fn.optString("arguments", "{}"), call.getString("id"))
+                    // Off the main thread: contact lookups and screen actions block briefly.
+                    val result = withContext(Dispatchers.IO) { tools.execute(name, fn.optString("arguments", "{}"), call.getString("id")) }
                     val feedback = JSONObject().put("role", "tool").put("name", name)
                         .put("tool_call_id", call.getString("id")).put("content", result.toString())
                     messages.put(feedback)

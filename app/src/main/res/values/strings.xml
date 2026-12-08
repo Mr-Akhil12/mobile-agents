@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Local Agents</string>
+    <string name="screen_control_label">Local Agents screen control</string>
+    <string name="screen_control_description">Lets your Local Agents assistant read the screen and tap, type, scroll or go back when you ask it to. It reads the screen only while carrying out your request and never sends screen content off the phone.</string>
 </resources>
