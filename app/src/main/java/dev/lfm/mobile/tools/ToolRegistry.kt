@@ -16,8 +16,11 @@ class ToolRegistry(private val context: Context, val spec: AgentSpec = AgentSpec
             "call_contact", "send_message", "read_screen", "tap_element", "type_text", "scroll", "go_back")
     }
     val policy = ToolPolicy(spec, IMPLEMENTED)
-    val definitions: String = spec.definitions(IMPLEMENTED)
-    val systemPrompt: String get() = spec.systemPrompt
+    private val withScreen = spec.definitions(spec.offered(IMPLEMENTED, screenControl = true))
+    private val withoutScreen = spec.definitions(spec.offered(IMPLEMENTED, screenControl = false))
+    /** Screen tools are offered only while the accessibility service is bound; read once per turn with [systemPrompt]. */
+    val definitions: String get() = if (ScreenAccessService.connected) withScreen else withoutScreen
+    val systemPrompt: String get() = spec.systemPrompt(ScreenAccessService.connected)
     val maxToolCalls: Int get() = spec.maxToolCalls
     private val device = DeviceTools(context)
 

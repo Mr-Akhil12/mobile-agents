@@ -26,6 +26,16 @@ class AgentSpecTest {
         assertEquals(18, names.size)
         assertFalse(defs.toString().contains("risk"))
     }
+    @Test fun screenToolsOfferedOnlyWhileScreenControlIsOn() {
+        val screen = setOf("read_screen", "tap_element", "type_text", "scroll", "go_back")
+        val off = spec.offered(ToolRegistry.IMPLEMENTED, screenControl = false)
+        assertEquals(ToolRegistry.IMPLEMENTED - screen, off)
+        assertEquals(ToolRegistry.IMPLEMENTED, spec.offered(ToolRegistry.IMPLEMENTED, screenControl = true))
+        assertFalse(spec.definitions(off).contains("read_screen"))
+        assertFalse(spec.definitions(ToolRegistry.IMPLEMENTED).contains("requires"))
+        assertEquals(spec.systemPrompt, spec.systemPrompt(screenControl = true))
+        assertTrue(spec.systemPrompt(screenControl = false).endsWith("turn on Screen control in Device access."))
+    }
     @Test fun plannedToolsAreNotExecutableYet() {
         val policy = ToolPolicy(spec, ToolRegistry.IMPLEMENTED)
         val partial = ToolPolicy(spec, setOf("get_local_time"))

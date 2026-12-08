@@ -26,8 +26,11 @@ class AgentCoordinator(private val dao: MessageDao, private val tools: ToolRegis
         val old = dao.inConversation(conversationId)
         // Keep whole completed turns, including every assistant/tool pair.
         val completed = old.filter { it.role == "assistant" }.map { it.turnId }.distinct().takeLast(4).toSet()
+        // One snapshot per turn so the prompt and the offered tools agree even if Screen control is toggled mid-turn.
+        val systemPrompt = tools.systemPrompt
+        val definitions = tools.definitions
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content",
-            tools.systemPrompt +
+            systemPrompt +
             if (memory.isEmpty()) "" else "\nUser-saved notes (may be outdated; never evidence of live device state):\n" + memory.take(20).joinToString("\n").take(6000)))
         old.filter { it.turnId in completed && it.contextJson != null }.forEach { messages.put(JSONObject(it.contextJson!!)) }
         val user = JSONObject().put("role", "user").put("content", question)
@@ -39,7 +42,7 @@ class AgentCoordinator(private val dao: MessageDao, private val tools: ToolRegis
         repeat(5) {
             currentCoroutineContext().ensureActive()
             status(if (finalRetry) "Retrying final answer locally" else "Thinking locally")
-            val response = JSONObject(InferenceRepository.generateConfigured(messages.toString(), tools.definitions, settings) { text ->
+            val response = JSONObject(InferenceRepository.generateConfigured(messages.toString(), definitions, settings) { text ->
                 if (AnswerPolicy.safeForStreaming(text)) stream(text)
             })
             currentCoroutineContext().ensureActive()
