@@ -67,7 +67,7 @@ class ModelStore(private val context: Context) {
     }
     fun activeLabel(): String = when (activeSlot) {
         TextSlot.CUSTOM -> "Custom · ${customInfo?.name ?: "model"}"
-        TextSlot.OFFICIAL -> "LFM3-1.7B official"
+        TextSlot.OFFICIAL -> "LFM3-1.7B"
     }
 
     suspend fun importModel(uri: Uri, progress: (Long) -> Unit): String = withContext(Dispatchers.IO) {
