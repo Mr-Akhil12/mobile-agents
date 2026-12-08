@@ -69,7 +69,7 @@ class DeviceTools(private val context: Context) {
         val enabled = adapter.isEnabled
         val paired = JSONArray().apply { adapter.bondedDevices.orEmpty().forEach { put(it.name ?: it.address) } }
         val audio = enabled && listOf(BluetoothProfile.A2DP, BluetoothProfile.HEADSET)
-            .any { adapter.getProfileConnectionState(it) == BluetoothProfile.STATE_CONNECTED }
+            .any { adapter.getProfileConnectionState(it) == BluetoothAdapter.STATE_CONNECTED }
         return ToolOutcome(JSONObject().put("enabled", enabled).put("audio_device_connected", audio).put("paired_devices", paired))
     }
 
