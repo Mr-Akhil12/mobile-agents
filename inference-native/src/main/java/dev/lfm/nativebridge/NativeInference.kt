@@ -10,5 +10,9 @@ object NativeInference {
     external fun generateConfigured(messagesJson: String, toolsJson: String, settingsJson: String, listener: Listener): String
     external fun supportsThinking(): Boolean
     external fun cancel()
+    /** Prefill the shared system message + tools so a new conversation's first turn reuses it. */
+    external fun warm(messagesJson: String, toolsJson: String, thinking: Boolean)
+    /** Abort a running warm() (like cancel, callable from any thread); never affects generation. */
+    external fun stopWarm()
     external fun unload()
 }

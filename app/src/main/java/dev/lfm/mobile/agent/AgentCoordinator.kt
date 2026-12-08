@@ -8,6 +8,7 @@ import dev.lfm.mobile.inference.InferenceMetrics
 import dev.lfm.mobile.data.DEFAULT_CONVERSATION
 import android.os.SystemClock
 import dev.lfm.mobile.tools.ToolRegistry
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -15,6 +16,16 @@ import org.json.JSONObject
 import java.util.UUID
 
 class AgentCoordinator(private val dao: MessageDao, private val tools: ToolRegistry) {
+    /** The leading system message of every turn; [warm] builds the identical one so its prefill is reused. */
+    private fun systemMessage(prompt: String, memory: List<String>): JSONObject = JSONObject().put("role", "system").put("content",
+        prompt + if (memory.isEmpty()) "" else "\nUser-saved notes (may be outdated; never evidence of live device state):\n" +
+            memory.take(20).joinToString("\n").take(6000))
+
+    /** Prefill the system message + tools in the background after a model load, so the next new chat starts fast. */
+    fun warm(scope: CoroutineScope, settings: GenerationSettings, memory: List<String>) =
+        InferenceRepository.warm(scope, JSONArray().put(systemMessage(tools.systemPrompt, memory)).toString(),
+            tools.definitions, settings.thinking)
+
     suspend fun answer(question: String, status: (String) -> Unit, stream: (String) -> Unit,
         settings: GenerationSettings = GenerationSettings(), conversationId: String = DEFAULT_CONVERSATION,
         memory: List<String> = emptyList(), metrics: (InferenceMetrics) -> Unit = {}) {
@@ -24,9 +35,7 @@ class AgentCoordinator(private val dao: MessageDao, private val tools: ToolRegis
         val old = dao.inConversation(conversationId)
         // Keep whole completed turns, including every assistant/tool pair.
         val completed = old.filter { it.role == "assistant" }.map { it.turnId }.distinct().takeLast(4).toSet()
-        val messages = JSONArray().put(JSONObject().put("role", "system").put("content",
-            tools.systemPrompt +
-            if (memory.isEmpty()) "" else "\nUser-saved notes (may be outdated; never evidence of live device state):\n" + memory.take(20).joinToString("\n").take(6000)))
+        val messages = JSONArray().put(systemMessage(tools.systemPrompt, memory))
         old.filter { it.turnId in completed && it.contextJson != null }.forEach { messages.put(JSONObject(it.contextJson!!)) }
         val user = JSONObject().put("role", "user").put("content", question)
         messages.put(user)
