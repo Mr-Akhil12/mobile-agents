@@ -42,6 +42,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.lfm.mobile.data.ChatMessage
 import dev.lfm.mobile.inference.InferenceMetrics
 import dev.lfm.mobile.inference.ModelStore
+import dev.lfm.mobile.inference.TextSlot
 import dev.lfm.mobile.inference.VoicePart
 import android.Manifest
 import android.content.pm.PackageManager
@@ -111,6 +112,7 @@ private fun ChatScreen(vm: ChatViewModel) {
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) vm.startVoice() else vm.microphoneDenied() }
     val voicePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> showModels = true; if (uri != null) voiceImport?.let { vm.importVoice(it, uri) }; voiceImport = null }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> showModels = true; uri?.let(vm::importModel) }
+    val customPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> showModels = true; uri?.let(vm::importCustomModel) }
     val scroll = rememberLazyListState()
     val items = remember(messages) { chatItems(messages) }
     LaunchedEffect(items.size, state.streaming, conversation) {
@@ -234,7 +236,7 @@ private fun ChatScreen(vm: ChatViewModel) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (state.importTarget != null) TextButton(onClick = vm::cancel) { Text("Cancel import") }
             Text("Loaded now", style = MaterialTheme.typography.titleSmall)
-            Text(if (state.loaded) "LFM3-1.7B · text and tools" else if (state.voiceBusy) "Omni voice · preparing, listening or transcribing" else "No model loaded")
+            Text(if (state.loaded) "${state.activeLabel} · text and tools" else if (state.voiceBusy) "Omni voice · preparing, listening or transcribing" else "No model loaded")
             Text("Available on this phone", style = MaterialTheme.typography.titleSmall)
             Text("Imported files stay in private app storage. Available means imported and verified; loaded means active in memory. Text and Omni swap automatically.", style = MaterialTheme.typography.bodySmall)
             ModelFileCard("Text · LFM3-1.7B", ModelStore.FILENAME, ModelStore.SIZE, state.textAvailable,
@@ -243,7 +245,31 @@ private fun ChatScreen(vm: ChatViewModel) {
                     TextButton(enabled = !state.busy && !state.loaded, onClick = vm::load) { Text("Load text model") }
                     TextButton(enabled = !state.busy, onClick = vm::removeModel) { Text("Unload and delete model") }
                 }
+                if (state.textAvailable && state.activeSlot != TextSlot.OFFICIAL)
+                    TextButton(enabled = !state.busy, onClick = { vm.useTextSlot(TextSlot.OFFICIAL) }) { Text("Use official model") }
                 TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ModelStore.SOURCE))) }) { Text("Official model download") }
+            }
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Text · custom GGUF (your fine-tune)", style = MaterialTheme.typography.titleSmall)
+                    if (state.customAvailable) {
+                        Text(state.customName ?: "custom.gguf", style = MaterialTheme.typography.bodySmall)
+                        Text("${state.customBytes} bytes", style = MaterialTheme.typography.bodySmall)
+                        SelectionContainer { Text("SHA-256 ${state.customSha}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
+                        Text(if (state.activeSlot == TextSlot.CUSTOM) "Active text model" else "Available · not active")
+                    } else Text("Not imported")
+                    Text("Any GGUF chat model is accepted. Its hash is recorded, not checked against a pinned value: only import files you built or trust.", style = MaterialTheme.typography.bodySmall)
+                    if (state.importTarget == "custom") {
+                        LinearProgressIndicator(progress = { state.importProgress / 100f }, modifier = Modifier.fillMaxWidth())
+                        Text("Importing and hashing · ${state.importProgress}%", style = MaterialTheme.typography.bodySmall)
+                    }
+                    state.importErrors["custom"]?.let { error -> SelectionContainer { Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) } }
+                    TextButton(enabled = !state.busy, onClick = { customPicker.launch(arrayOf("*/*")) }) { Text(if (state.customAvailable) "Replace · Import custom model" else "Import custom model") }
+                    if (state.customAvailable) {
+                        if (state.activeSlot != TextSlot.CUSTOM) TextButton(enabled = !state.busy, onClick = { vm.useTextSlot(TextSlot.CUSTOM) }) { Text("Use custom model") }
+                        TextButton(enabled = !state.busy, onClick = vm::removeCustomModel) { Text("Delete custom model") }
+                    }
+                }
             }
             Text("Omni offline voice · two required files", style = MaterialTheme.typography.titleSmall)
             Text(if (state.omniAvailable && state.projectorAvailable) "Both voice files verified. Tap the microphone, stop when finished, then review the transcript before Send." else "Voice unavailable until both files below are imported. Select each file using its own Import button.")

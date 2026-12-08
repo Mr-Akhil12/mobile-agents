@@ -21,6 +21,7 @@ import dev.lfm.mobile.data.ChatDatabase
 import dev.lfm.mobile.data.ChatMessage
 import dev.lfm.mobile.inference.InferenceRepository
 import dev.lfm.mobile.inference.ModelStore
+import dev.lfm.mobile.inference.TextSlot
 import dev.lfm.mobile.tools.ToolRegistry
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -32,7 +33,9 @@ data class ChatState(val busy: Boolean = false, val loaded: Boolean = false,
     val recording: Boolean = false, val voiceBusy: Boolean = false, val speaking: Boolean = false,
     val transcript: String = "", val transcriptId: Long = 0,
     val textAvailable: Boolean = false, val omniAvailable: Boolean = false, val projectorAvailable: Boolean = false,
-    val importTarget: String? = null, val importProgress: Int = 0, val importErrors: Map<String, String> = emptyMap())
+    val importTarget: String? = null, val importProgress: Int = 0, val importErrors: Map<String, String> = emptyMap(),
+    val customAvailable: Boolean = false, val customName: String? = null, val customSha: String? = null, val customBytes: Long = 0,
+    val activeSlot: TextSlot = TextSlot.OFFICIAL, val activeLabel: String = "LFM3-1.7B official")
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
@@ -66,7 +69,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch { dao.createConversation(Conversation(DEFAULT_CONVERSATION, "Earlier conversation")) }
         refreshModels()
-        if (models.model.isFile) load()
+        if (models.activeFile() != null) load()
     }
     fun updateSettings(value: GenerationSettings) {
         if (state.value.busy) return
@@ -107,14 +110,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (state.value.busy) return
         job = viewModelScope.launch {
             mutable.update { it.copy(busy = true, loaded = false, status = "Loading native model") }
-            try { InferenceRepository.load(models.model.path); val thinking = InferenceRepository.supportsThinking(); mutable.update { it.copy(loaded = true, supportsThinking = thinking, status = "Ready · on-device CPU") } }
+            try {
+                val file = models.activeFile() ?: error("Import a text model for ${models.activeLabel()} first")
+                InferenceRepository.load(file.path); val thinking = InferenceRepository.supportsThinking()
+                mutable.update { it.copy(loaded = true, supportsThinking = thinking, status = "Ready · ${models.activeLabel()} · on-device CPU") }
+            }
             catch (e: CancellationException) { status("Load cancelled"); throw e }
             catch (e: Exception) { status(e.message ?: "Model load failed") }
             finally { mutable.update { it.copy(busy = false) } }
         }
     }
-    private fun refreshModels() { mutable.update { it.copy(
-        textAvailable = models.model.isFile && models.model.length() == ModelStore.SIZE,
+    private fun refreshModels() { val custom = models.customInfo; mutable.update { it.copy(
+        textAvailable = models.officialAvailable,
+        customAvailable = custom != null, customName = custom?.name, customSha = custom?.sha256, customBytes = custom?.bytes ?: 0,
+        activeSlot = models.activeSlot, activeLabel = models.activeLabel(),
         omniAvailable = voiceModels.available(VoicePart.MODEL), projectorAvailable = voiceModels.available(VoicePart.PROJECTOR)) } }
     private fun importProgress(target: String, bytes: Long, total: Long) { mutable.update { it.copy(importTarget = target, importProgress = (bytes * 100 / total).toInt()) } }
     fun importModel(uri: Uri) {
@@ -123,6 +132,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             mutable.update { it.copy(busy = true, importTarget = "text", importProgress = 0, importErrors = it.importErrors - "text", status = "Importing text model · see Models") }
             try {
                 models.importModel(uri) { bytes -> importProgress("text", bytes, ModelStore.SIZE) }
+                models.activeSlot = TextSlot.OFFICIAL
                 mutable.update { it.copy(loaded = false) }
                 InferenceRepository.unload()
                 status("SHA-256 verified. Loading native model")
@@ -132,6 +142,54 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) { status("Import cancelled"); throw e }
             catch (e: Exception) { mutable.update { it.copy(importErrors = it.importErrors + ("text" to (e.message ?: "Import failed")), status = "Text import failed · see Models") } }
             finally { refreshModels(); mutable.update { it.copy(busy = false, importTarget = null) } }
+        }
+    }
+    fun importCustomModel(uri: Uri) {
+        if (state.value.busy) return
+        job = viewModelScope.launch {
+            mutable.update { it.copy(busy = true, importTarget = "custom", importProgress = 0, importErrors = it.importErrors - "custom", status = "Importing custom model · see Models") }
+            try {
+                val info = models.importCustom(uri) { bytes, total -> importProgress("custom", bytes, total) }
+                models.activeSlot = TextSlot.CUSTOM
+                mutable.update { it.copy(loaded = false) }
+                InferenceRepository.unload()
+                status("Custom model copied (SHA-256 ${info.sha256.take(12)}…). Loading")
+                InferenceRepository.load(models.customModel.path)
+                val thinking = InferenceRepository.supportsThinking()
+                mutable.update { it.copy(loaded = true, supportsThinking = thinking, status = "Ready · ${models.activeLabel()}") }
+            } catch (e: CancellationException) { status("Import cancelled"); throw e }
+            catch (e: Exception) { mutable.update { it.copy(importErrors = it.importErrors + ("custom" to (e.message ?: "Import failed")), status = "Custom import failed · see Models") } }
+            finally { refreshModels(); mutable.update { it.copy(busy = false, importTarget = null) } }
+        }
+    }
+    fun useTextSlot(slot: TextSlot) {
+        if (state.value.busy || slot == models.activeSlot) return
+        models.activeSlot = slot
+        if (models.activeSlot != slot) { status("Import that model first"); return }
+        refreshModels()
+        job = viewModelScope.launch {
+            mutable.update { it.copy(busy = true, loaded = false, status = "Switching to ${models.activeLabel()}") }
+            try {
+                InferenceRepository.unload()
+                val file = models.activeFile() ?: error("Import a text model for ${models.activeLabel()} first")
+                InferenceRepository.load(file.path)
+                val thinking = InferenceRepository.supportsThinking()
+                mutable.update { it.copy(loaded = true, supportsThinking = thinking, status = "Ready · ${models.activeLabel()}") }
+            } catch (e: CancellationException) { status("Model switch cancelled"); throw e }
+            catch (e: Exception) { status(e.message ?: "Model load failed") }
+            finally { mutable.update { it.copy(busy = false) } }
+        }
+    }
+    fun removeCustomModel() {
+        if (state.value.busy) return
+        job = viewModelScope.launch {
+            val wasActive = models.activeSlot == TextSlot.CUSTOM
+            mutable.update { it.copy(busy = true, loaded = if (wasActive) false else it.loaded) }
+            try {
+                if (wasActive) InferenceRepository.unload()
+                models.removeCustom(); status("Custom model removed")
+            } catch (e: Exception) { status(e.message ?: "Cannot remove custom model") }
+            finally { refreshModels(); mutable.update { it.copy(busy = false) } }
         }
     }
     fun send(text: String) {
@@ -210,9 +268,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 microphone.stop()
                 withContext(NonCancellable) {
                     InferenceRepository.unloadVoice()
-                    if (!disposed && models.model.isFile) {
+                    val textFile = models.activeFile()
+                    if (!disposed && textFile != null) {
                         status("Restoring text model")
-                        try { InferenceRepository.load(models.model.path); val supports = InferenceRepository.supportsThinking(); mutable.update { it.copy(loaded = true, supportsThinking = supports) } }
+                        try { InferenceRepository.load(textFile.path); val supports = InferenceRepository.supportsThinking(); mutable.update { it.copy(loaded = true, supportsThinking = supports) } }
                         catch (e: Exception) { finalStatus += " · Text model reload failed: ${e.message}" }
                     }
                     mutable.update { it.copy(busy = false, voiceBusy = false, recording = false, status = finalStatus) }
@@ -224,8 +283,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun removeModel() {
         if (state.value.busy) return
         job = viewModelScope.launch {
-            mutable.update { it.copy(busy = true, loaded = false) }
-            try { InferenceRepository.unload(); check(!models.model.exists() || models.model.delete()); status("Model removed") }
+            val officialActive = models.activeSlot == TextSlot.OFFICIAL
+            mutable.update { it.copy(busy = true, loaded = if (officialActive) false else it.loaded) }
+            try {
+                if (officialActive) InferenceRepository.unload()
+                check(!models.model.exists() || models.model.delete()); status("Official model removed")
+            }
             catch (e: Exception) { status(e.message ?: "Cannot remove model") }
             finally { refreshModels(); mutable.update { it.copy(busy = false) } }
         }
