@@ -13,11 +13,11 @@ import java.io.File
 class LogExportProvider : ContentProvider() {
     override fun onCreate() = true
     private fun file(uri: Uri): File { require(uri.path == "/local-agents-logs.jsonl"); return File(checkNotNull(context).cacheDir, "export/local-agents-logs.jsonl") }
-    override fun getType(uri: Uri): String { file(uri); return "application/x-ndjson" }
+    override fun getType(uri: Uri): String { file(uri); return "text/plain" }
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor { require(mode == "r"); return ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.MODE_READ_ONLY) }
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, sort: String?): Cursor {
         val f = file(uri); val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
-        return MatrixCursor(columns).apply { addRow(columns.map { if (it == OpenableColumns.DISPLAY_NAME) "local-agents-logs.jsonl" else if (it == OpenableColumns.SIZE) f.length() else null }) }
+        return MatrixCursor(columns).apply { addRow(columns.map { if (it == OpenableColumns.DISPLAY_NAME) "local-agents-logs.txt" else if (it == OpenableColumns.SIZE) f.length() else null }) }
     }
     override fun insert(uri: Uri, values: ContentValues?): Uri? = throw UnsupportedOperationException()
     override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = throw UnsupportedOperationException()

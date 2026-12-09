@@ -64,10 +64,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val settings = selectedSettings.asStateFlow()
     private val mutable = MutableStateFlow(ChatState())
     val state = mutable.asStateFlow()
+    /** Live model progress (loading, reading, thinking, responding) with token counts, for the status line. */
+    val activity = InferenceRepository.activity
     val voiceModels = VoiceModelStore(application)
     private val microphone = MicrophoneCapture(application)
     private val speech = SpeechInput(application)
     private var handsFreeJob: Job? = null
+    @Volatile private var handsFreeTurn: Job? = null
     private var disposed = false
     private var foreground = true
     private var speechJob: Job? = null
@@ -301,7 +304,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             EventLog.i("voice.transcript", heard.text, JSONObject().put("engine", engine))
                             if (StopPhrases.matches(heard.text)) { reason = "stop phrase"; break }
                             mutable.update { it.copy(heard = heard.text) }
-                            val reply = runTurn(heard.text) ?: continue
+                            // A child job, so the stop button can drop this reply and keep the conversation going.
+                            val turn = async { runTurn(heard.text) }
+                            handsFreeTurn = turn
+                            val reply = try { turn.await() } catch (e: CancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                EventLog.i("voice.mode", "reply stopped; listening again"); null
+                            } finally { handsFreeTurn = null }
+                            if (reply == null) continue
                             mutable.update { it.copy(heard = "") }
                             status("Speaking")
                             speaker().speakAndWait(reply.content)?.let { problem -> EventLog.w("voice.tts", problem); status(problem) }
@@ -321,6 +331,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Skip the rest of the spoken reply and listen again. */
     fun skipSpeech() { speakerInstance?.stop() }
     fun cancel() {
+        // In hands-free, stop only the current reply or speech; End (or "stop") ends the conversation.
+        if (state.value.handsFree) {
+            handsFreeTurn?.let { it.cancel(); InferenceRepository.cancel(); status("Stopped that reply · listening again"); return }
+            if (state.value.speaking) { speakerInstance?.stop(); return }
+        }
         val waitingForInference = state.value.busy
         job?.cancel(); speechJob?.cancel(); handsFreeJob?.cancel(); microphone.stop(); speakerInstance?.stop(); InferenceRepository.cancel()
         status(if (waitingForInference) "Stopping" else "Speech stopped")

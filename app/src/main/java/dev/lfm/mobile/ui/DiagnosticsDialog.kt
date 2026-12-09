@@ -1,7 +1,15 @@
 package dev.lfm.mobile.ui
 
 import android.content.ClipData
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,9 +31,44 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
+import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
+
+private fun exportName() = "local-agents-logs-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".txt"
+
+/** Copies every local log file into [uri]. Returns what to tell the user. */
+private suspend fun writeLogs(context: Context, uri: Uri, where: String): String = withContext(Dispatchers.IO) {
+    try {
+        val file = EventLog.export(LogExportProvider.target(context.cacheDir))
+        checkNotNull(context.contentResolver.openOutputStream(uri)) { "cannot open the file" }.use { out -> file.inputStream().use { it.copyTo(out) } }
+        "Saved ${file.length() / 1024} KB to $where"
+    } catch (e: Exception) { "Couldn't save logs: ${e.message}" }
+}
+
+/** One tap: writes the logs into the phone's Downloads folder (Android 10+, no storage permission needed). */
+private suspend fun saveToDownloads(context: Context): String {
+    if (Build.VERSION.SDK_INT < 29) return "Saving to Downloads needs Android 10"
+    val name = exportName()
+    val resolver = context.contentResolver
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val uri = withContext(Dispatchers.IO) { resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) }
+        ?: return "Couldn't create a file in Downloads"
+    val result = writeLogs(context, uri, "Downloads/$name")
+    withContext(Dispatchers.IO) {
+        if (result.startsWith("Saved")) resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        else resolver.delete(uri, null, null)
+    }
+    return result
+}
 
 /** Upload logs to the user's own laptop collector, or share them as a file. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiagnosticsDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -34,6 +77,13 @@ fun DiagnosticsDialog(onDismiss: () -> Unit) {
     var url by remember { mutableStateOf(status.url) }
     var token by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
+    var exportMessage by remember { mutableStateOf<String?>(null) }
+    var localKb by remember { mutableLongStateOf(0) }
+    LaunchedEffect(exportMessage) { localKb = withContext(Dispatchers.IO) { EventLog.localBytes() } / 1024 }
+    // Android 9 has no MediaStore Downloads collection, so ask where to save instead.
+    val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) scope.launch { exportMessage = writeLogs(context, uri, "the chosen file") }
+    }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Diagnostics") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("The app keeps a log of each request, the tools it used and their results, timings, model loads, voice " +
@@ -68,17 +118,32 @@ fun DiagnosticsDialog(onDismiss: () -> Unit) {
                     }
                 }
             }
-            Row {
-                TextButton(onClick = {
-                    scope.launch {
-                        withContext(Dispatchers.IO) { EventLog.export(LogExportProvider.target(context.cacheDir)) }
-                        val uri = LogExportProvider.uri(context.packageName)
-                        val send = Intent(Intent.ACTION_SEND).setType("application/x-ndjson").putExtra(Intent.EXTRA_STREAM, uri)
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply { clipData = ClipData.newRawUri("logs", uri) }
-                        context.startActivity(Intent.createChooser(send, "Share logs"))
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Logs on this phone", style = MaterialTheme.typography.titleSmall)
+                    Text("${localKb} KB · saved as a text file (one JSON event per line)", style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilledTonalButton(onClick = {
+                            if (Build.VERSION.SDK_INT >= 29) scope.launch { exportMessage = saveToDownloads(context) }
+                            else createDocument.launch(exportName())
+                        }) { Text("Save to Downloads") }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                exportMessage = try {
+                                    withContext(Dispatchers.IO) { EventLog.export(LogExportProvider.target(context.cacheDir)) }
+                                    val uri = LogExportProvider.uri(context.packageName)
+                                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri)
+                                        .putExtra(Intent.EXTRA_SUBJECT, "Local Agents logs")
+                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply { clipData = ClipData.newRawUri("logs", uri) }
+                                    context.startActivity(Intent.createChooser(send, "Share logs").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                    null
+                                } catch (e: Exception) { "Couldn't share logs: ${e.message}" }
+                            }
+                        }) { Text("Share") }
+                        TextButton(onClick = { scope.launch { withContext(Dispatchers.IO) { EventLog.clear() }; exportMessage = "Local logs deleted"; localKb = 0 } }) { Text("Delete") }
                     }
-                }) { Text("Share logs") }
-                TextButton(onClick = { scope.launch { withContext(Dispatchers.IO) { EventLog.clear() }; message = "Local logs deleted" } }) { Text("Delete local logs") }
+                    exportMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
             }
         }
     }, confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } })

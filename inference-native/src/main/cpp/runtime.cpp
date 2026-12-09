@@ -88,12 +88,14 @@ std::vector<llama_token> Runtime::head_tokens(const common_chat_templates_inputs
         return tokenize(head);
     } catch (const std::exception &) { return {}; }
 }
-void Runtime::prefill(std::vector<llama_token> & tokens, size_t from, size_t to) {
-    for (size_t offset = from; offset < to; offset += 256) {
+// Chunks of 128 keep batched speed while giving the app progress every few seconds on a slow phone.
+void Runtime::prefill(std::vector<llama_token> & tokens, size_t from, size_t to, Phase phase, const ProgressFn & on_progress) {
+    for (size_t offset = from; offset < to; offset += 128) {
         if (aborting()) throw std::runtime_error("Cancelled");
-        auto count = std::min<size_t>(256, to - offset);
+        auto count = std::min<size_t>(128, to - offset);
         auto batch = llama_batch_get_one(tokens.data() + offset, static_cast<int>(count));
         if (llama_decode(context, batch) != 0) throw std::runtime_error(aborting() ? "Cancelled" : "Prompt decode failed");
+        if (on_progress) on_progress(phase, offset + count, tokens.size());
     }
 }
 // Copy the sequence state after exactly n tokens. Bounded independently of KV; process-local, never written to disk.
@@ -112,7 +114,7 @@ bool Runtime::snapshot(std::vector<uint8_t> & state, std::vector<llama_token> & 
     state.clear(); prompt.clear();
     return false;
 }
-void Runtime::warm(const std::string & messages, const std::string & tools, bool thinking) {
+void Runtime::warm(const std::string & messages, const std::string & tools, bool thinking, const ProgressFn & on_progress) {
     std::lock_guard<std::mutex> lock(mutex);
     if (!context) return;
     warm_stop.store(false);
@@ -122,7 +124,8 @@ void Runtime::warm(const std::string & messages, const std::string & tools, bool
     if (head.empty() || head == head_prompt) return;
     llama_memory_clear(llama_get_memory(context), true);
     try {
-        prefill(head, 0, head.size());
+        if (on_progress) on_progress(Phase::Warming, 0, head.size());
+        prefill(head, 0, head.size(), Phase::Warming, on_progress);
         snapshot(head_state, head_prompt, head, head.size());
     } catch (const std::exception &) {
         // Stopped for a load/unload, or decode failed: keep no partial head.
@@ -136,7 +139,8 @@ bool Runtime::supports_thinking() {
 }
 std::string Runtime::generate(const std::string & messages, const std::string & tools,
                              const std::function<void(const std::string &)> & on_content,
-                             const GenerationOptions & options) {
+                             const GenerationOptions & options,
+                             const ProgressFn & on_progress, const TextFn & on_reasoning) {
     std::lock_guard<std::mutex> lock(mutex);
     if (!context) throw std::runtime_error("Import and load a text GGUF first");
     if (!std::isfinite(options.temperature) || options.temperature < 0 || options.temperature > 2 ||
@@ -180,14 +184,15 @@ std::string Runtime::generate(const std::string & messages, const std::string & 
     };
     if (!restore(cached_state, cached_prompt)) restore(head_state, head_prompt);
     size_t done = reused;
+    if (on_progress) on_progress(Phase::Reading, done, tokens.size());
     const auto head = head_tokens(input);
     if (!head.empty() && head.size() <= prefix_end && done < head.size() &&
         std::equal(head.begin(), head.end(), tokens.begin())) {
-        prefill(tokens, done, head.size());
+        prefill(tokens, done, head.size(), Phase::Reading, on_progress);
         snapshot(head_state, head_prompt, tokens, head.size());
         done = head.size();
     }
-    prefill(tokens, done, prefix_end);
+    prefill(tokens, done, prefix_end, Phase::Reading, on_progress);
     snapshot(cached_state, cached_prompt, tokens, prefix_end);
     if (cancelled.load()) throw std::runtime_error("Cancelled");
     auto last_batch = llama_batch_get_one(tokens.data() + prefix_end, 1);
@@ -202,6 +207,7 @@ std::string Runtime::generate(const std::string & messages, const std::string & 
     common_sampler_ptr sampler(common_sampler_init(model, params));
     if (!sampler) throw std::runtime_error("Cannot initialize sampler");
     std::string last;
+    std::string last_reasoning;
     std::string raw;
     bool ended = false;
     int generated = 0;
@@ -227,6 +233,12 @@ std::string Runtime::generate(const std::string & messages, const std::string & 
             last = parsed.content;
             on_content(last);
         }
+        if (on_reasoning && parsed.reasoning_content != last_reasoning) {
+            last_reasoning = parsed.reasoning_content;
+            on_reasoning(last_reasoning);
+        }
+        if (on_progress) on_progress(!parsed.tool_calls.empty() ? Phase::CallingTool
+            : (parsed.content.empty() && !parsed.reasoning_content.empty()) ? Phase::Thinking : Phase::Responding, generated, budget);
         auto batch = llama_batch_get_one(&token, 1);
         if (llama_decode(context, batch) != 0) throw std::runtime_error(cancelled ? "Cancelled" : "Token decode failed");
     }

@@ -47,6 +47,8 @@ object EventLog {
     internal val current get() = File(checkNotNull(dir), "events.jsonl")
     internal val outbox get() = File(checkNotNull(dir), "outbox.jsonl")
     internal fun rolled(i: Int) = File(checkNotNull(dir), "events.$i.jsonl")
+    /** Size of the kept log (current plus rolled files), not counting the upload queue. */
+    fun localBytes(): Long = if (dir == null) 0 else ((1..ROLLED_FILES).map(::rolled) + current).sumOf { it.length() }
 
     fun d(kind: String, msg: String = "", data: JSONObject? = null, turn: String? = null) = log(Level.DEBUG, kind, msg, data, turn)
     fun i(kind: String, msg: String = "", data: JSONObject? = null, turn: String? = null) = log(Level.INFO, kind, msg, data, turn)

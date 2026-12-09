@@ -61,14 +61,17 @@ class AgentCoordinator(private val dao: MessageDao, private val tools: ToolRegis
         dao.insert(ChatMessage(turnId = turn, role = "user", content = question, contextJson = user.toString(), conversationId = conversationId))
         var used = 0
         var finalRetry = false
+        // Shown under the answer as "Thought process"; never sent back to the model in later turns.
+        val thoughts = mutableListOf<String>()
         // Three tool iterations, one final response, and at most one final-answer repair.
         repeat(5) {
             currentCoroutineContext().ensureActive()
-            status(if (finalRetry) "Retrying final answer locally" else "Thinking locally")
+            status(if (finalRetry) "Retrying the final answer" else if (used > 0) "Reading the tool results" else "Working on your request")
             val response = JSONObject(InferenceRepository.generateConfigured(messages.toString(), definitions, settings) { text ->
                 if (AnswerPolicy.safeForStreaming(text)) stream(text)
             })
             currentCoroutineContext().ensureActive()
+            response.optString("reasoning_content").takeIf { it.isNotBlank() }?.let { thoughts += it.trim() }
             EventLog.i("llm.response", if (finalRetry) "repair attempt" else "generation ${it + 1}", JSONObject()
                 .put("metrics", response.optJSONObject("local_metrics")).put("content", response.optString("content"))
                 .put("reasoning", response.optString("reasoning_content")).put("tool_calls", response.optJSONArray("tool_calls")), turn = turn)
@@ -127,7 +130,8 @@ class AgentCoordinator(private val dao: MessageDao, private val tools: ToolRegis
                 catch (e: Exception) { EventLog.w("turn.rejected", e.message ?: "answer rejected", JSONObject().put("answer", answer), turn = turn); throw e }
                 // Reasoning is only retained transiently during the active tool cycle.
                 response.remove("reasoning_content")
-                dao.insert(ChatMessage(turnId = turn, role = "assistant", content = answer, contextJson = response.toString(), conversationId = conversationId, metricsJson = JSONObject(measured.copy(elapsedMs = SystemClock.elapsedRealtime() - started).toJson()).put("settings", JSONObject(settings.toJson())).toString()))
+                dao.insert(ChatMessage(turnId = turn, role = "assistant", content = answer, contextJson = response.toString(), conversationId = conversationId, metricsJson = JSONObject(measured.copy(elapsedMs = SystemClock.elapsedRealtime() - started).toJson()).put("settings", JSONObject(settings.toJson()))
+                    .apply { if (thoughts.isNotEmpty()) put("reasoning", thoughts.joinToString("\n\n").take(20_000)) }.toString()))
                 stream("")
                 EventLog.i("turn.end", answer, JSONObject().put("ms", SystemClock.elapsedRealtime() - started).put("tool_calls", used)
                     .put("metrics", JSONObject(measured.toJson())), turn = turn)

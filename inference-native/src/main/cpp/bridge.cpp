@@ -23,7 +23,36 @@ static void fail(JNIEnv * env, const std::exception & e) {
 extern "C" JNIEXPORT void JNICALL Java_dev_lfm_nativebridge_NativeInference_load(JNIEnv * env, jobject, jstring path) {
     try { runtime.load(utf8(env, path)); } catch (const std::exception & e) { fail(env, e); }
 }
-extern "C" JNIEXPORT jstring JNICALL Java_dev_lfm_nativebridge_NativeInference_generateConfigured(JNIEnv * env, jobject, jstring messages, jstring tools, jstring settings, jobject listener) {
+/** Forwards native progress to an optional Kotlin NativeInference.ProgressListener; a no-op when it is null. */
+struct ProgressBridge {
+    JNIEnv * env; jobject target; jmethodID on_progress = nullptr; jmethodID on_reasoning = nullptr;
+    ProgressBridge(JNIEnv * e, jobject t) : env(e), target(t) {
+        if (!target) return;
+        auto cls = env->GetObjectClass(target);
+        on_progress = env->GetMethodID(cls, "onProgress", "(III)V");
+        on_reasoning = env->GetMethodID(cls, "onReasoning", "(Ljava/lang/String;)V");
+        env->DeleteLocalRef(cls);
+        if (!on_progress || !on_reasoning) throw std::runtime_error("Missing progress listener");
+    }
+    ProgressFn progress() {
+        if (!target) return {};
+        return [this](Phase phase, size_t done, size_t total) {
+            env->CallVoidMethod(target, on_progress, static_cast<jint>(phase), static_cast<jint>(done), static_cast<jint>(total));
+            if (env->ExceptionCheck()) throw std::runtime_error("Progress callback failed");
+        };
+    }
+    TextFn reasoning() {
+        if (!target) return {};
+        return [this](const std::string & text) {
+            jstring value = nullptr;
+            try { value = java_string(env, text); } catch (const std::range_error &) { return; }
+            env->CallVoidMethod(target, on_reasoning, value);
+            env->DeleteLocalRef(value);
+            if (env->ExceptionCheck()) throw std::runtime_error("Reasoning callback failed");
+        };
+    }
+};
+extern "C" JNIEXPORT jstring JNICALL Java_dev_lfm_nativebridge_NativeInference_generateWithProgress(JNIEnv * env, jobject, jstring messages, jstring tools, jstring settings, jobject listener, jobject progress) {
     try {
         auto cls = env->GetObjectClass(listener);
         auto method = env->GetMethodID(cls, "onContent", "(Ljava/lang/String;)V");
@@ -35,20 +64,24 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_lfm_nativebridge_NativeInference_g
         options.top_k = json.value("topK", 50);
         options.repeat_penalty = json.value("repeatPenalty", 1.1f);
         options.thinking = json.value("thinking", false);
+        ProgressBridge bridge(env, progress);
         auto result = runtime.generate(utf8(env, messages), utf8(env, tools), [&](const std::string & content) {
             jstring text = nullptr;
             try { text = java_string(env, content); } catch (const std::range_error &) { return; }
             env->CallVoidMethod(listener, method, text);
             env->DeleteLocalRef(text);
             if (env->ExceptionCheck()) throw std::runtime_error("Stream callback failed");
-        }, options);
+        }, options, bridge.progress(), bridge.reasoning());
         env->DeleteLocalRef(cls);
         return java_string(env, result);
     } catch (const std::exception & e) { if (!env->ExceptionCheck()) fail(env, e); return nullptr; }
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_lfm_nativebridge_NativeInference_cancel(JNIEnv *, jobject) { runtime.cancel(); }
-extern "C" JNIEXPORT void JNICALL Java_dev_lfm_nativebridge_NativeInference_warm(JNIEnv * env, jobject, jstring messages, jstring tools, jboolean thinking) {
-    try { runtime.warm(utf8(env, messages), utf8(env, tools), thinking == JNI_TRUE); } catch (const std::exception & e) { fail(env, e); }
+extern "C" JNIEXPORT void JNICALL Java_dev_lfm_nativebridge_NativeInference_warmWithProgress(JNIEnv * env, jobject, jstring messages, jstring tools, jboolean thinking, jobject progress) {
+    try {
+        ProgressBridge bridge(env, progress);
+        runtime.warm(utf8(env, messages), utf8(env, tools), thinking == JNI_TRUE, bridge.progress());
+    } catch (const std::exception & e) { if (!env->ExceptionCheck()) fail(env, e); }
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_lfm_nativebridge_NativeInference_stopWarm(JNIEnv *, jobject) { runtime.stop_warm(); }
 extern "C" JNIEXPORT void JNICALL Java_dev_lfm_nativebridge_NativeInference_unload(JNIEnv *, jobject) { runtime.unload(); }
