@@ -31,6 +31,14 @@ fun AgentControls(vm: ChatViewModel, onDismiss: () -> Unit) {
             Slider(value = settings.topK.toFloat(), onValueChange = { vm.updateSettings(settings.copy(topK = it.toInt())) }, valueRange = 1f..100f, enabled = !state.busy)
             Text("Repetition penalty · %.2f".format(settings.repeatPenalty))
             Slider(value = settings.repeatPenalty, onValueChange = { vm.updateSettings(settings.copy(repeatPenalty = it)) }, valueRange = 1f..1.5f, enabled = !state.busy)
+            Row {
+                Text("Online speech recognition", modifier = Modifier.weight(1f))
+                Switch(checked = state.allowOnlineSpeech, onCheckedChange = vm::setAllowOnlineSpeech, enabled = !state.handsFree)
+            }
+            Text("Hands-free mode (the mic button) uses this phone's on-device speech recognition, so audio stays on the phone. " +
+                when (vm.speechEngine()) { "on-device" -> "On-device recognition is available."; "online" -> "On-device recognition isn't installed, so the phone's speech service is used and may send audio to its provider."
+                    else -> "No recognizer is available: install offline speech (Google → Voice → Offline speech recognition) or turn this on." } +
+                " Turning this on lets it fall back to the phone's online speech service.", style = MaterialTheme.typography.labelSmall)
             Text("Speeds use native token counts and elapsed decode times, summed across tool/repair calls. They include hidden model output; they are not network or phone-wide benchmarks.", style = MaterialTheme.typography.labelSmall)
         }
     }, confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },

@@ -10,6 +10,11 @@ import dev.lfm.mobile.inference.VoiceModelStore
 import dev.lfm.mobile.inference.VoicePart
 import dev.lfm.mobile.voice.MicrophoneCapture
 import dev.lfm.mobile.voice.OfflineSpeaker
+import dev.lfm.mobile.voice.Heard
+import dev.lfm.mobile.voice.SpeechInput
+import dev.lfm.mobile.voice.SpeechSource
+import dev.lfm.mobile.voice.VoiceSessionService
+import dev.lfm.mobile.voice.StopPhrases
 import dev.lfm.mobile.diagnostics.EventLog
 import org.json.JSONObject
 import dev.lfm.mobile.updates.UpdateManager
@@ -33,6 +38,8 @@ data class ChatState(val busy: Boolean = false, val loaded: Boolean = false,
     val supportsThinking: Boolean = false, val working: Boolean = false,
     val recording: Boolean = false, val voiceBusy: Boolean = false, val speaking: Boolean = false,
     val transcript: String = "", val transcriptId: Long = 0,
+    /** Hands-free conversation: [listening] while the recognizer is open, [heard] is the live or last transcript. */
+    val handsFree: Boolean = false, val listening: Boolean = false, val heard: String = "", val allowOnlineSpeech: Boolean = false,
     val textAvailable: Boolean = false, val omniAvailable: Boolean = false, val projectorAvailable: Boolean = false,
     val importTarget: String? = null, val importProgress: Int = 0, val importErrors: Map<String, String> = emptyMap(),
     val customAvailable: Boolean = false, val customName: String? = null, val customSha: String? = null, val customBytes: Long = 0,
@@ -59,6 +66,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val state = mutable.asStateFlow()
     val voiceModels = VoiceModelStore(application)
     private val microphone = MicrophoneCapture(application)
+    private val speech = SpeechInput(application)
+    private var handsFreeJob: Job? = null
     private var disposed = false
     private var foreground = true
     private var speechJob: Job? = null
@@ -68,6 +77,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val updates = UpdateManager(application, viewModelScope)
     private var job: Job? = null
     init {
+        mutable.update { it.copy(allowOnlineSpeech = chatPrefs.getBoolean("allowOnlineSpeech", false)) }
         viewModelScope.launch { dao.createConversation(Conversation(DEFAULT_CONVERSATION, "Earlier conversation")) }
         refreshModels()
         if (models.activeFile() != null) load()
@@ -201,40 +211,123 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     fun send(text: String) {
-        if (text.isBlank() || state.value.busy || !state.value.loaded) return
+        if (text.isBlank() || state.value.busy || !state.value.loaded || state.value.handsFree) return
         speechJob?.cancel(); speakerInstance?.stop()
         val readAloud = voiceReplyPending; voiceReplyPending = false
         job = viewModelScope.launch {
-            val started = SystemClock.elapsedRealtime()
-            val conversation = current.value
-            val snapshot = settings.value.copy(thinking = settings.value.thinking && state.value.supportsThinking)
-            mutable.update { it.copy(busy = true, working = true, streaming = "", status = "Preparing prompt", startedAtMs = started, elapsedMs = 0, metrics = null) }
-            try {
-                if (dao.inConversation(conversation).isEmpty()) dao.renameConversation(conversation, text.trim().take(60))
-                agent.answer(text.trim(), ::status, { value -> mutable.update { it.copy(streaming = value) } },
-                    settings = snapshot, conversationId = conversation, memory = dao.allMemories().map { it.content },
-                    metrics = { measured -> mutable.update { it.copy(metrics = measured) } })
-                if (readAloud && foreground) dao.inConversation(conversation).lastOrNull { it.role == "assistant" }?.let { reply -> speechJob = viewModelScope.launch {
-                    try { status(speaker().speak(reply.content)) }
-                    catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { EventLog.e("voice.tts", e); status("Offline speech unavailable; text reply is ready") }
-                } }
+            val reply = runTurn(text)
+            if (reply != null && readAloud && foreground) speechJob = viewModelScope.launch {
+                try { status(speaker().speak(reply.content)) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { EventLog.e("voice.tts", e); status("Offline speech unavailable; text reply is ready") }
             }
-            catch (e: CancellationException) { status("Cancelled"); throw e }
-            catch (e: Exception) {
-                status(e.message ?: "Inference failed")
-                dao.insert(ChatMessage(turnId = "error", role = "error", content = e.message ?: "Inference failed", conversationId = conversation))
-            } finally { mutable.update { it.copy(busy = false, working = false, streaming = "", elapsedMs = SystemClock.elapsedRealtime() - started) } }
         }
     }
+    /** One agent turn with the busy/working UI state. Returns the assistant's reply, or null if the turn failed. */
+    private suspend fun runTurn(text: String): ChatMessage? {
+        val started = SystemClock.elapsedRealtime()
+        val conversation = current.value
+        val snapshot = settings.value.copy(thinking = settings.value.thinking && state.value.supportsThinking)
+        mutable.update { it.copy(busy = true, working = true, streaming = "", status = "Preparing prompt", startedAtMs = started, elapsedMs = 0, metrics = null) }
+        try {
+            if (dao.inConversation(conversation).isEmpty()) dao.renameConversation(conversation, text.trim().take(60))
+            agent.answer(text.trim(), ::status, { value -> mutable.update { it.copy(streaming = value) } },
+                settings = snapshot, conversationId = conversation, memory = dao.allMemories().map { it.content },
+                metrics = { measured -> mutable.update { it.copy(metrics = measured) } })
+            return dao.inConversation(conversation).lastOrNull { it.role == "assistant" }
+        }
+        catch (e: CancellationException) { status("Cancelled"); throw e }
+        catch (e: Exception) {
+            status(e.message ?: "Inference failed")
+            dao.insert(ChatMessage(turnId = "error", role = "error", content = e.message ?: "Inference failed", conversationId = conversation))
+            return null
+        } finally { mutable.update { it.copy(busy = false, working = false, streaming = "", elapsedMs = SystemClock.elapsedRealtime() - started) } }
+    }
+
+    private val speechSource: SpeechSource get() = speechOverride ?: speech
+    /** "on-device", "online", or null when hands-free mode cannot hear on this phone. */
+    fun speechEngine(): String? = speechSource.engine(state.value.allowOnlineSpeech)
+    fun setAllowOnlineSpeech(value: Boolean) {
+        chatPrefs.edit().putBoolean("allowOnlineSpeech", value).apply()
+        mutable.update { it.copy(allowOnlineSpeech = value) }
+        EventLog.i("voice.settings", if (value) "online recognition allowed" else "online recognition off")
+    }
+    /** The microphone button: hands-free with Android speech recognition, else Omni transcription, else explain why not. */
+    fun startVoiceInput() {
+        when {
+            speechEngine() != null && !state.value.loaded -> status("Load a text model in Models first, then tap the mic to talk")
+            speechEngine() != null -> startHandsFree()
+            voiceModels.ready -> startVoice()
+            else -> status("Hands-free needs speech recognition: install offline speech (Google → Voice → Offline speech " +
+                "recognition), allow online recognition in Controls, or import the Omni voice files in Models")
+        }
+    }
+    /**
+     * Hands-free conversation: listen, answer, speak the reply, and listen again. It ends when the user says "stop",
+     * stays silent twice in a row, taps End, or recognition fails. A microphone foreground service keeps it running
+     * while the agent opens other apps.
+     */
+    fun startHandsFree() {
+        val now = state.value
+        if (now.busy || !now.loaded || now.handsFree) return
+        val source = speechSource
+        val engine = source.engine(now.allowOnlineSpeech) ?: return startVoiceInput()
+        if (getApplication<Application>().checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) { microphoneDenied(); return }
+        speechJob?.cancel(); speakerInstance?.stop()
+        VoiceSessionService.onEnd = { stopHandsFree() }
+        VoiceSessionService.onSkip = { speakerInstance?.stop() }
+        VoiceSessionService.start(getApplication())
+        EventLog.i("voice.mode", "hands-free on", JSONObject().put("engine", engine))
+        mutable.update { it.copy(handsFree = true, heard = "") }
+        handsFreeJob = viewModelScope.launch {
+            var quiet = 0
+            var reason = "ended"
+            try {
+                while (isActive) {
+                    mutable.update { it.copy(listening = true, heard = "", status = "Listening") }
+                    val heard = source.listen(state.value.allowOnlineSpeech) { partial -> mutable.update { it.copy(heard = partial) } }
+                    mutable.update { it.copy(listening = false) }
+                    when (heard) {
+                        is Heard.Silence -> {
+                            EventLog.d("voice.silence", "heard nothing")
+                            if (++quiet >= 2) { reason = "silence"; break }
+                        }
+                        is Heard.Failed -> {
+                            EventLog.w("voice.error", heard.message, JSONObject().put("code", heard.code).put("engine", engine))
+                            status(heard.message); reason = "error"; break
+                        }
+                        is Heard.Text -> {
+                            quiet = 0
+                            EventLog.i("voice.transcript", heard.text, JSONObject().put("engine", engine))
+                            if (StopPhrases.matches(heard.text)) { reason = "stop phrase"; break }
+                            mutable.update { it.copy(heard = heard.text) }
+                            val reply = runTurn(heard.text) ?: continue
+                            mutable.update { it.copy(heard = "") }
+                            status("Speaking")
+                            speaker().speakAndWait(reply.content)?.let { problem -> EventLog.w("voice.tts", problem); status(problem) }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) { reason = "ended by user"; throw e }
+            finally {
+                VoiceSessionService.stop(getApplication()); VoiceSessionService.onEnd = null; VoiceSessionService.onSkip = null
+                mutable.update { it.copy(handsFree = false, listening = false, heard = "") }
+                EventLog.i("voice.mode", "hands-free off", JSONObject().put("reason", reason))
+                if (reason != "error") status(if (reason == "silence") "Hands-free ended after silence · tap the mic to talk again" else "Hands-free ended")
+            }
+        }
+    }
+    fun stopHandsFree() { handsFreeJob?.cancel(); speakerInstance?.stop() }
+    /** Skip the rest of the spoken reply and listen again. */
+    fun skipSpeech() { speakerInstance?.stop() }
     fun cancel() {
         val waitingForInference = state.value.busy
-        job?.cancel(); speechJob?.cancel(); microphone.stop(); speakerInstance?.stop(); InferenceRepository.cancel()
+        job?.cancel(); speechJob?.cancel(); handsFreeJob?.cancel(); microphone.stop(); speakerInstance?.stop(); InferenceRepository.cancel()
         status(if (waitingForInference) "Stopping" else "Speech stopped")
     }
     fun microphoneDenied() { status("Microphone permission denied. Typed chat still works.") }
     fun finishVoiceRecording() { microphone.stop() }
-    fun onForeground(value: Boolean) { EventLog.d("app.foreground", if (value) "foreground" else "background"); foreground = value; if (value) updates.checkIfDue(); if (!value) { speechJob?.cancel(); speakerInstance?.stop(); if (state.value.voiceBusy) cancel() } }
+    fun onForeground(value: Boolean) { EventLog.d("app.foreground", if (value) "foreground" else "background"); foreground = value; if (value) updates.checkIfDue(); if (!value && !state.value.handsFree) { speechJob?.cancel(); speakerInstance?.stop(); if (state.value.voiceBusy) cancel() } }
     fun importVoice(part: VoicePart, uri: Uri) {
         if (state.value.busy) return
         job = viewModelScope.launch {
@@ -302,5 +395,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             finally { refreshModels(); mutable.update { it.copy(busy = false) } }
         }
     }
-    override fun onCleared() { disposed = true; updates.cancel(); microphone.stop(); speakerInstance?.close(); InferenceRepository.cancel(); super.onCleared() }
+    override fun onCleared() { disposed = true; handsFreeJob?.cancel(); updates.cancel(); microphone.stop(); speakerInstance?.close(); InferenceRepository.cancel(); super.onCleared() }
+    companion object {
+        /** Validation replaces the microphone with scripted speech; null in the app. */
+        @Volatile var speechOverride: SpeechSource? = null
+    }
 }
