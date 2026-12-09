@@ -10,6 +10,7 @@ import dev.lfm.mobile.inference.VoiceModelStore
 import dev.lfm.mobile.inference.VoicePart
 import dev.lfm.mobile.voice.MicrophoneCapture
 import dev.lfm.mobile.voice.OfflineSpeaker
+import dev.lfm.mobile.diagnostics.EventLog
 import org.json.JSONObject
 import dev.lfm.mobile.updates.UpdateManager
 import java.util.UUID
@@ -105,7 +106,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     fun deleteMemory(id: Long) { if (!state.value.busy) viewModelScope.launch { dao.deleteMemory(id) } }
-    private fun status(text: String) { mutable.update { it.copy(status = text) } }
+    private fun status(text: String) { mutable.update { it.copy(status = text) }; EventLog.d("ui.status", text) }
     /** After a load, prefill the system prompt + tools in the background so the first turn of a new chat skips it. */
     private fun warmHead() {
         viewModelScope.launch {
@@ -216,7 +217,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (readAloud && foreground) dao.inConversation(conversation).lastOrNull { it.role == "assistant" }?.let { reply -> speechJob = viewModelScope.launch {
                     try { status(speaker().speak(reply.content)) }
                     catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { status("Offline speech unavailable; text reply is ready") }
+                    catch (e: Exception) { EventLog.e("voice.tts", e); status("Offline speech unavailable; text reply is ready") }
                 } }
             }
             catch (e: CancellationException) { status("Cancelled"); throw e }
@@ -233,7 +234,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun microphoneDenied() { status("Microphone permission denied. Typed chat still works.") }
     fun finishVoiceRecording() { microphone.stop() }
-    fun onForeground(value: Boolean) { foreground = value; if (value) updates.checkIfDue(); if (!value) { speechJob?.cancel(); speakerInstance?.stop(); if (state.value.voiceBusy) cancel() } }
+    fun onForeground(value: Boolean) { EventLog.d("app.foreground", if (value) "foreground" else "background"); foreground = value; if (value) updates.checkIfDue(); if (!value) { speechJob?.cancel(); speakerInstance?.stop(); if (state.value.voiceBusy) cancel() } }
     fun importVoice(part: VoicePart, uri: Uri) {
         if (state.value.busy) return
         job = viewModelScope.launch {
@@ -266,11 +267,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 currentCoroutineContext().ensureActive()
                 val transcript = result.getString("transcript").trim()
                 check(transcript.isNotBlank()) { "No transcript returned" }
+                EventLog.i("voice.transcript", transcript, JSONObject().put("engine", "omni").put("audio_s", audio.size / rate))
                 voiceReplyPending = true
                 mutable.update { it.copy(transcript = transcript, transcriptId = it.transcriptId + 1) }
                 finalStatus = "Transcript ready · review and send. Spoken reply requires an offline Android voice."
             } catch (e: CancellationException) { finalStatus = "Voice cancelled"; throw e }
-            catch (e: Exception) { finalStatus = e.message ?: "Voice recognition failed" }
+            catch (e: Exception) { EventLog.e("voice.error", e, data = JSONObject().put("engine", "omni")); finalStatus = e.message ?: "Voice recognition failed" }
             finally {
                 microphone.stop()
                 withContext(NonCancellable) {

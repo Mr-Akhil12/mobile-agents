@@ -25,10 +25,10 @@ class ScreenAccessService : AccessibilityService() {
     /** Elements from the last read_screen, numbered from 1, so tap_element can refer to them. */
     private var snapshot: List<AccessibilityNodeInfo> = emptyList()
 
-    override fun onServiceConnected() { current = WeakReference(this) }
+    override fun onServiceConnected() { current = WeakReference(this); dev.lfm.mobile.diagnostics.EventLog.i("screen.service", "screen control connected") }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
-    override fun onDestroy() { if (current.get() === this) current = WeakReference(null); super.onDestroy() }
+    override fun onDestroy() { if (current.get() === this) current = WeakReference(null); dev.lfm.mobile.diagnostics.EventLog.i("screen.service", "screen control disconnected"); super.onDestroy() }
 
     object Tools {
         private fun service(): ScreenAccessService = current.get()

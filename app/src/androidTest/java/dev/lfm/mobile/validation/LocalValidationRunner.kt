@@ -295,6 +295,21 @@ class LocalValidationRunner : Instrumentation() {
                 check(rows.last().content.contains(timestamp.take(16))) { "Follow-up did not repeat the observed date and minute" }
                 evidence.put("timeToolEvidence", observed).put("timeFollowup", rows.last().content)
             }
+            step("diagnostic_event_log_records_the_turn_and_its_tool") {
+                dev.lfm.mobile.diagnostics.EventLog.flush()
+                val events = dev.lfm.mobile.diagnostics.EventLog.export(File(targetContext.cacheDir, "validation-events.jsonl"))
+                    .readLines().filter { it.isNotBlank() }.map(::JSONObject)
+                val end = events.lastOrNull { it.optString("kind") == "turn.end" } ?: error("No turn.end event was logged")
+                val turn = end.getString("turn")
+                val kinds = events.filter { it.optString("turn") == turn }.map { it.getString("kind") }
+                check(kinds.first() == "turn.start") { "Turn events out of order: $kinds" }
+                check("llm.response" in kinds && "tool.call" in kinds && "tool.result" in kinds) { "Turn events missing: $kinds" }
+                val call = events.first { it.optString("turn") == turn && it.getString("kind") == "tool.call" }
+                check(call.getString("msg") == "get_local_time") { "Logged tool was ${call.getString("msg")}" }
+                check(events.any { it.optString("kind") == "model.load" }) { "Model load was not logged" }
+                check(events.all { it.has("id") && it.has("ts") && it.has("session") && it.has("level") }) { "An event lacks required fields" }
+                evidence.put("eventLog", JSONObject().put("events", events.size).put("turnKinds", JSONArray(kinds)))
+            }
             step("two_consecutive_contextual_model_turns") {
                 agent.answer("Remember the test word mango. Reply briefly.", {}, {})
                 agent.answer("What test word did I just give you?", {}, {})
