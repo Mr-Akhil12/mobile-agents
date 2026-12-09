@@ -410,7 +410,7 @@ private fun PerformanceDetails(metrics: InferenceMetrics) {
     var details by rememberSaveable { mutableStateOf(false) }
     Column {
         TextButton(onClick = { details = !details }, contentPadding = PaddingValues(0.dp)) {
-            Text(String.format(java.util.Locale.US, "%.1f s · %d tokens", metrics.elapsedMs / 1000.0, metrics.generatedTokens) +
+            Text(String.format(java.util.Locale.US, "Worked for %.1f s · %d tokens", metrics.elapsedMs / 1000.0, metrics.generatedTokens) +
                 (metrics.generationSpeed?.let { String.format(java.util.Locale.US, " · %.1f tok/s", it) } ?: "") +
                 " · " + if (details) "Hide details" else "Details",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
