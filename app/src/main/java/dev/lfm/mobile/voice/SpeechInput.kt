@@ -45,7 +45,7 @@ class SpeechInput(private val context: Context) : SpeechSource {
         val recognizer = if (engine == "on-device" && Build.VERSION.SDK_INT >= 31) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             else SpeechRecognizer.createSpeechRecognizer(context)
         try {
-            suspendCancellableCoroutine { cont ->
+            suspendCancellableCoroutine<Heard> { cont ->
                 cont.invokeOnCancellation { runCatching { recognizer.cancel() } }
                 fun finish(result: Heard) { if (cont.isActive) cont.resume(result) }
                 recognizer.setRecognitionListener(object : RecognitionListener {
