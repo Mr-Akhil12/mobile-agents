@@ -33,6 +33,8 @@ import dev.lfm.mobile.inference.VoiceModelStore
 import dev.lfm.mobile.inference.VoicePart
 import dev.lfm.mobile.voice.MicrophoneCapture
 import dev.lfm.mobile.voice.OfflineSpeaker
+import dev.lfm.mobile.voice.Heard
+import dev.lfm.mobile.voice.SpeechSource
 import dev.lfm.mobile.updates.UpdateManager
 import dev.lfm.mobile.updates.AppUpdate
 import androidx.lifecycle.ViewModelProvider
@@ -500,6 +502,45 @@ class LocalValidationRunner : Instrumentation() {
             withTimeout(180000) { while (vm.state.value.busy) delay(100) }
             check(!vm.state.value.recording && !vm.state.value.voiceBusy && vm.state.value.loaded)
             evidence.put("virtualMicLifecycle", "Actual AVD AudioRecord started, Activity backgrounded, capture stopped, text model restored; no physical Xiaomi microphone claim")
+            closeActivity()
+        }
+        step("hands_free_loop_answers_real_model_then_ends_on_stop_phrase") {
+            launch(); waitForText("Ready", 180000)
+            val vm = ViewModelProvider(activity as MainActivity)[ChatViewModel::class.java]
+            val script = ArrayDeque(listOf("Reply with only the word LOCAL.", "stop"))
+            var listens = 0
+            // The AVD has no speech recognizer; a scripted source stands in for it. Everything after recognition is real.
+            ChatViewModel.speechOverride = object : SpeechSource {
+                override fun engine(allowOnline: Boolean) = "scripted"
+                override suspend fun listen(allowOnline: Boolean, partial: (String) -> Unit): Heard {
+                    listens++; delay(300)
+                    val next = script.removeFirstOrNull() ?: return Heard.Silence
+                    partial(next); return Heard.Text(next)
+                }
+            }
+            val db = Room.databaseBuilder(targetContext, ChatDatabase::class.java, "lfm-chats.db").build()
+            try {
+                val before = db.messages().all().lastOrNull()?.id ?: 0L
+                runOnMainSync { vm.startHandsFree() }
+                check(vm.state.value.handsFree) { "Hands-free did not start: " + vm.state.value.status }
+                withTimeout(UI_TURN_TIMEOUT_MS) { while (vm.state.value.handsFree) delay(100) }
+                check(listens == 2) { "Expected two listens, got $listens" }
+                check(vm.state.value.status == "Hands-free ended") { vm.state.value.status }
+                check(vm.state.value.loaded && !vm.state.value.busy && !vm.state.value.listening)
+                val fresh = db.messages().all().filter { it.id > before }
+                check(fresh.any { it.role == "user" && it.content.contains("LOCAL") }) { "Spoken prompt was not sent" }
+                val reply = fresh.lastOrNull { it.role == "assistant" } ?: error("No assistant reply")
+                check(reply.content.contains("LOCAL", true)) { "Reply was: " + reply.content }
+                check(fresh.none { it.content.equals("stop", true) }) { "Stop phrase was sent to the agent" }
+                dev.lfm.mobile.diagnostics.EventLog.flush()
+                val events = dev.lfm.mobile.diagnostics.EventLog.export(File(targetContext.cacheDir, "validation-voice-events.jsonl"))
+                    .readLines().filter { it.isNotBlank() }.map(::JSONObject).filter { it.getString("kind").startsWith("voice.") }
+                check(events.any { it.getString("kind") == "voice.mode" && it.getString("msg") == "hands-free off" &&
+                    it.optJSONObject("data")?.optString("reason") == "stop phrase" }) { "Hands-free end was not logged" }
+                evidence.put("handsFree", JSONObject().put("reply", reply.content).put("listens", listens)
+                    .put("voiceEvents", JSONArray(events.map { it.getString("kind") + ": " + it.getString("msg") }))
+                    .put("note", "Scripted recognizer on the AVD; real model turn, real TTS attempt, real foreground service"))
+            } finally { ChatViewModel.speechOverride = null; db.close() }
             closeActivity()
         }
         step("Android_TTS_offline_voice_or_explicit_text_fallback") {

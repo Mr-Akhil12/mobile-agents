@@ -111,7 +111,17 @@ private fun ChatScreen(vm: ChatViewModel) {
     val context = LocalContext.current
     var voiceImport by rememberSaveable { mutableStateOf<VoicePart?>(null) }
     LaunchedEffect(state.transcriptId) { if (state.transcript.isNotEmpty()) input = state.transcript }
-    val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) vm.startVoice() else vm.microphoneDenied() }
+    // Hands-free also asks to show its "listening" notification (Android 13+); declining it does not block voice.
+    val voicePermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted[Manifest.permission.RECORD_AUDIO] == true || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) vm.startVoiceInput()
+        else vm.microphoneDenied()
+    }
+    fun startVoice() {
+        val wanted = listOfNotNull(Manifest.permission.RECORD_AUDIO,
+            if (android.os.Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null)
+            .filter { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (wanted.isEmpty()) vm.startVoiceInput() else voicePermissions.launch(wanted.toTypedArray())
+    }
     val voicePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> showModels = true; if (uri != null) voiceImport?.let { vm.importVoice(it, uri) }; voiceImport = null }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> showModels = true; uri?.let(vm::importModel) }
     val customPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> showModels = true; uri?.let(vm::importCustomModel) }
@@ -179,6 +189,19 @@ private fun ChatScreen(vm: ChatViewModel) {
                         if (state.streaming.isNotEmpty()) RichAnswer(state.streaming)
                     }
                 }
+                if (state.handsFree) Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(when { state.listening -> "Listening…"; state.speaking -> "Speaking…"; state.working -> "Thinking…"; else -> "Hands-free" },
+                                style = MaterialTheme.typography.titleSmall)
+                            if (state.heard.isNotBlank()) Text(state.heard, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            else if (state.listening) Text("Talk now · say \"stop\" to end", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (state.speaking) TextButton(onClick = vm::skipSpeech) { Text("Skip") }
+                        TextButton(onClick = vm::stopHandsFree) { Text("End") }
+                    }
+                }
                 if (state.working) Text("Working for " + String.format(java.util.Locale.US, "%.1f s", elapsed / 1000.0) + " · " + state.status,
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 22.dp, vertical = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -188,21 +211,17 @@ private fun ChatScreen(vm: ChatViewModel) {
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Column {
                         TextField(value = input, onValueChange = { if (it.length <= 8000) input = it },
-                            enabled = !state.busy, placeholder = { Text("Message Local Agents") },
+                            enabled = !state.busy && !state.handsFree, placeholder = { Text(if (state.handsFree) "Hands-free is on" else "Message Local Agents") },
                             maxLines = if (compact) 2 else 6, modifier = Modifier.fillMaxWidth(),
                             colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                                 disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent))
                         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { showControls = true }, enabled = !state.busy) { Text("Controls") }
                             if (state.recording) TextButton(onClick = vm::finishVoiceRecording) { Text("Stop recording") }
-                            else if (!state.busy) AgentIconButton(R.drawable.ic_mic, "Voice input") {
-                                if (!vm.voiceModels.ready) showModels = true
-                                else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) vm.startVoice()
-                                else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
-                            }
+                            else if (!state.busy && !state.handsFree) AgentIconButton(R.drawable.ic_mic, "Voice input") { startVoice() }
                             Spacer(Modifier.weight(1f))
                             if (state.busy || state.speaking) AgentIconButton(R.drawable.ic_stop, "Cancel") { vm.cancel() }
-                            else FilledIconButton(onClick = { vm.send(input); input = "" }, enabled = state.loaded && input.isNotBlank(),
+                            else FilledIconButton(onClick = { vm.send(input); input = "" }, enabled = state.loaded && !state.handsFree && input.isNotBlank(),
                                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White, contentColor = Color.Black)) {
                                 Icon(painterResource(R.drawable.ic_send), contentDescription = "Send", modifier = Modifier.size(22.dp))
                             }
