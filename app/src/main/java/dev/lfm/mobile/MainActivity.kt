@@ -80,7 +80,12 @@ private fun chatItems(messages: List<ChatMessage>): List<ChatItem> {
 @Composable
 private fun ChatScreen(vm: ChatViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val activity by vm.activity.collectAsStateWithLifecycle()
     val messages by vm.messages.collectAsStateWithLifecycle()
+    // The accessibility service connects and disconnects outside the app (Android settings), so check it periodically.
+    var screenControlOn by remember { mutableStateOf(dev.lfm.mobile.tools.ScreenAccessService.connected) }
+    var screenNudgeDismissed by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { while (true) { screenControlOn = dev.lfm.mobile.tools.ScreenAccessService.connected; delay(2000) } }
     val conversations by vm.conversations.collectAsStateWithLifecycle()
     val conversation by vm.conversationId.collectAsStateWithLifecycle()
     val compact = LocalConfiguration.current.screenHeightDp < 480
@@ -202,10 +207,11 @@ private fun ChatScreen(vm: ChatViewModel) {
                         TextButton(onClick = vm::stopHandsFree) { Text("End") }
                     }
                 }
-                if (state.working) Text("Working for " + String.format(java.util.Locale.US, "%.1f s", elapsed / 1000.0) + " · " + state.status,
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                else if (state.status != "Finished") Text(state.status, style = MaterialTheme.typography.labelSmall,
+                if (state.working || activity.phase != dev.lfm.mobile.inference.ModelActivity.Phase.IDLE)
+                    ActivityPanel(activity, state.status, elapsed, state.working)
+                else if (state.loaded && !screenControlOn && !screenNudgeDismissed)
+                    ScreenControlNudge(onTurnOn = { showAccess = true }, onDismiss = { screenNudgeDismissed = true })
+                if (!state.working && activity.phase == dev.lfm.mobile.inference.ModelActivity.Phase.IDLE && state.status != "Finished") Text(state.status, style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 22.dp, vertical = 4.dp), maxLines = 2)
                 Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -388,6 +394,8 @@ private fun MessageBody(message: ChatMessage) {
     } else {
         Column(Modifier.fillMaxWidth().semantics { contentDescription = if (message.role == "assistant") "Local Agents · model answer" else "Error" }) {
             RichAnswer(message.content)
+            message.metricsJson?.let { json -> runCatching { org.json.JSONObject(json).optString("reasoning") }.getOrNull() }
+                ?.takeIf { it.isNotBlank() }?.let { ThoughtProcess(it) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { clipboard.setText(AnnotatedString(message.content)) }, contentPadding = PaddingValues(horizontal = 0.dp)) { Text("Copy", style = MaterialTheme.typography.labelSmall) }
                 Spacer(Modifier.width(12.dp))
@@ -402,13 +410,17 @@ private fun PerformanceDetails(metrics: InferenceMetrics) {
     var details by rememberSaveable { mutableStateOf(false) }
     Column {
         TextButton(onClick = { details = !details }, contentPadding = PaddingValues(0.dp)) {
-            Text(String.format(java.util.Locale.US, "Worked for %.1f s · ", metrics.elapsedMs / 1000.0) + if (details) "Hide details" else "Details",
+            Text(String.format(java.util.Locale.US, "Worked for %.1f s · %d tokens", metrics.elapsedMs / 1000.0, metrics.generatedTokens) +
+                (metrics.generationSpeed?.let { String.format(java.util.Locale.US, " · %.1f tok/s", it) } ?: "") +
+                " · " + if (details) "Hide details" else "Details",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (details) {
             fun speed(v: Double?) = v?.let { String.format(java.util.Locale.US, "%.1f tok/s", it) } ?: "Not measured"
-            Text("Ingestion ${speed(metrics.ingestionSpeed)} · Generation ${speed(metrics.generationSpeed)}\n" +
-                "${metrics.promptTokens} decoded input · ${metrics.reusedPromptTokens} reused · ${metrics.generatedTokens} generated · ${metrics.calls} model call(s)",
+            Text("Reading ${speed(metrics.ingestionSpeed)} · Writing ${speed(metrics.generationSpeed)}\n" +
+                "Prompt ${metrics.totalPromptTokens} tokens (${metrics.reusedPromptTokens} cached, ${metrics.promptTokens} read now) · " +
+                "${metrics.generatedTokens} written · ${metrics.calls} model call(s)\n" +
+                String.format(java.util.Locale.US, "Reading took %.1f s · writing %.1f s", metrics.promptMs / 1000, metrics.generationMs / 1000),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
