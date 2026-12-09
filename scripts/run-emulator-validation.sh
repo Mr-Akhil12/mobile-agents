@@ -27,6 +27,19 @@ adb logcat -c
 adb shell run-as dev.lfm.mobile mkdir -p files/fixtures
 adb shell run-as dev.lfm.mobile sh -c '"cat > files/fixtures/model.gguf"' < "$model_path"
 adb push "$model_path" /sdcard/Download/LFM3-1.7B-Q5_K_M.gguf
+# The SAF picker reports MediaStore's _size, which can lag a large push (one run saw
+# 131072 of 1258663200 bytes and the app rightly rejected the pick). Wait for the index.
+expected_size=$(stat -c %s "$model_path")
+adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE \
+    -d file:///sdcard/Download/LFM3-1.7B-Q5_K_M.gguf > /dev/null 2>&1 || true
+indexed_size=""
+for _ in $(seq 1 60); do
+    indexed_size=$(adb shell "content query --uri content://media/external/file --projection _size --where \"_display_name='LFM3-1.7B-Q5_K_M.gguf'\"" 2>/dev/null \
+        | grep -o '_size=[0-9]*' | head -1 | cut -d= -f2 || true)
+    [ "$indexed_size" = "$expected_size" ] && break
+    sleep 2
+done
+echo "MediaStore size for pushed model: ${indexed_size:-missing} (expected $expected_size)"
 adb shell svc wifi disable
 adb shell svc data disable
 adb shell cmd connectivity airplane-mode enable

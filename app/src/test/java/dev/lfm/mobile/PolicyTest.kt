@@ -1,35 +1,39 @@
 package dev.lfm.mobile
 
 import dev.lfm.mobile.agent.AnswerPolicy
+import dev.lfm.mobile.tools.AgentSpec
 import dev.lfm.mobile.tools.ToolPolicy
+import dev.lfm.mobile.tools.ToolRegistry
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 
 class PolicyTest {
+    private val policy = ToolPolicy(AgentSpec.parse(File("src/main/assets/agent/agent_spec.json").readText()), ToolRegistry.IMPLEMENTED)
     @Test fun readOnlyToolsAcceptEmptyArguments() {
-        ToolPolicy.validate("get_local_time", "{}")
-        ToolPolicy.validate("get_battery_status", "{}")
+        policy.validate("get_local_time", "{}")
+        policy.validate("get_battery_status", "{}")
     }
     @Test fun unknownToolCannotExecute() {
-        assertThrows(IllegalArgumentException::class.java) { ToolPolicy.validate("run_shell_command", "{}") }
+        assertThrows(IllegalArgumentException::class.java) { policy.validate("run_shell_command", "{}") }
     }
     @Test fun extraArgumentsCannotExecute() {
-        assertThrows(IllegalArgumentException::class.java) { ToolPolicy.validate("get_local_time", "{\"timezone\":\"invented\"}") }
+        assertThrows(IllegalArgumentException::class.java) { policy.validate("get_local_time", "{\"timezone\":\"invented\"}") }
     }
     @Test fun malformedArgumentsCannotExecute() {
-        assertThrows(Exception::class.java) { ToolPolicy.validate("get_local_time", "[]") }
+        assertThrows(Exception::class.java) { policy.validate("get_local_time", "[]") }
     }
     @Test fun jsonWhitespaceInEmptyArgumentsAccepted() {
-        ToolPolicy.validate("get_local_time", " \t{ \r\n }\n")
+        policy.validate("get_local_time", " \t{ \r\n }\n")
     }
     @Test fun trailingArgumentDataCannotExecute() {
         listOf("{} trailing", "{}{}", "{}[]").forEach {
-            assertThrows(IllegalArgumentException::class.java) { ToolPolicy.validate("get_local_time", it) }
+            assertThrows(IllegalArgumentException::class.java) { policy.validate("get_local_time", it) }
         }
     }
     @Test fun nonJsonEmptyObjectSyntaxCannotExecute() {
         listOf("{/*comment*/}", "{;}", "\uFEFF{}", "null", "").forEach {
-            assertThrows(IllegalArgumentException::class.java) { ToolPolicy.validate("get_local_time", it) }
+            assertThrows(IllegalArgumentException::class.java) { policy.validate("get_local_time", it) }
         }
     }
     @Test fun planningAndProtocolTextWithheld() {
