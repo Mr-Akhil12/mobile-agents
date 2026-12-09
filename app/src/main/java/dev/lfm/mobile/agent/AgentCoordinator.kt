@@ -9,6 +9,8 @@ import dev.lfm.mobile.data.DEFAULT_CONVERSATION
 import android.os.SystemClock
 import dev.lfm.mobile.tools.ToolRegistry
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -35,7 +37,10 @@ class AgentCoordinator(private val dao: MessageDao, private val tools: ToolRegis
         val old = dao.inConversation(conversationId)
         // Keep whole completed turns, including every assistant/tool pair.
         val completed = old.filter { it.role == "assistant" }.map { it.turnId }.distinct().takeLast(4).toSet()
-        val messages = JSONArray().put(systemMessage(tools.systemPrompt, memory))
+        // One snapshot per turn so the prompt and the offered tools agree even if Screen control is toggled mid-turn.
+        val systemPrompt = tools.systemPrompt
+        val definitions = tools.definitions
+        val messages = JSONArray().put(systemMessage(systemPrompt, memory))
         old.filter { it.turnId in completed && it.contextJson != null }.forEach { messages.put(JSONObject(it.contextJson!!)) }
         val user = JSONObject().put("role", "user").put("content", question)
         messages.put(user)
@@ -46,7 +51,7 @@ class AgentCoordinator(private val dao: MessageDao, private val tools: ToolRegis
         repeat(5) {
             currentCoroutineContext().ensureActive()
             status(if (finalRetry) "Retrying final answer locally" else "Thinking locally")
-            val response = JSONObject(InferenceRepository.generateConfigured(messages.toString(), tools.definitions, settings) { text ->
+            val response = JSONObject(InferenceRepository.generateConfigured(messages.toString(), definitions, settings) { text ->
                 if (AnswerPolicy.safeForStreaming(text)) stream(text)
             })
             currentCoroutineContext().ensureActive()
@@ -72,7 +77,8 @@ class AgentCoordinator(private val dao: MessageDao, private val tools: ToolRegis
                     val fn = call.getJSONObject("function")
                     val name = fn.getString("name")
                     status("Using tool: $name")
-                    val result = tools.execute(name, fn.optString("arguments", "{}"), call.getString("id"))
+                    // Off the main thread: contact lookups and screen actions block briefly.
+                    val result = withContext(Dispatchers.IO) { tools.execute(name, fn.optString("arguments", "{}"), call.getString("id")) }
                     val feedback = JSONObject().put("role", "tool").put("name", name)
                         .put("tool_call_id", call.getString("id")).put("content", result.toString())
                     messages.put(feedback)

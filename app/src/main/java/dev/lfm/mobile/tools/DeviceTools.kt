@@ -31,9 +31,11 @@ class DeviceTools(private val context: Context) {
     private fun granted(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     /**
      * Android silently drops activity starts from background apps (API 29+), which would turn into a false
-     * success. Only launch while Local Agents is visible; otherwise tell the model the user must reopen it.
+     * success. Launch only while Local Agents is visible, or while its accessibility service is bound (Android
+     * exempts apps with a system-bound accessibility service); otherwise tell the model the user must reopen it.
      */
     private fun canStartActivities(): Boolean {
+        if (ScreenAccessService.connected) return true
         val info = ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }
         return info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
     }

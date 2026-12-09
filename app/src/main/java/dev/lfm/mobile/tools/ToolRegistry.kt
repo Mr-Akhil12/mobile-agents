@@ -13,11 +13,14 @@ class ToolRegistry(private val context: Context, val spec: AgentSpec = AgentSpec
         /** Tools with an Android implementation in this build. The spec may describe more (planned) tools. */
         val IMPLEMENTED = setOf("get_local_time", "get_battery_status", "get_network_status", "get_bluetooth_status",
             "open_app", "set_alarm", "set_timer", "media_control", "set_volume", "request_bluetooth_enable", "open_settings",
-            "call_contact", "send_message")
+            "call_contact", "send_message", "read_screen", "tap_element", "type_text", "scroll", "go_back")
     }
     val policy = ToolPolicy(spec, IMPLEMENTED)
-    val definitions: String = spec.definitions(IMPLEMENTED)
-    val systemPrompt: String get() = spec.systemPrompt
+    private val withScreen = spec.definitions(spec.offered(IMPLEMENTED, screenControl = true))
+    private val withoutScreen = spec.definitions(spec.offered(IMPLEMENTED, screenControl = false))
+    /** Screen tools are offered only while the accessibility service is bound; read once per turn with [systemPrompt]. */
+    val definitions: String get() = if (ScreenAccessService.connected) withScreen else withoutScreen
+    val systemPrompt: String get() = spec.systemPrompt(ScreenAccessService.connected)
     val maxToolCalls: Int get() = spec.maxToolCalls
     private val device = DeviceTools(context)
 
@@ -54,6 +57,11 @@ class ToolRegistry(private val context: Context, val spec: AgentSpec = AgentSpec
                 "open_settings" -> device.openSettings(str("page"))
                 "call_contact" -> device.callContact(str("contact"))
                 "send_message" -> device.sendMessage(str("app"), str("contact"), str("text"))
+                "read_screen" -> ScreenAccessService.Tools.readScreen(context.packageName)
+                "tap_element" -> ScreenAccessService.Tools.tap(int("element_id"))
+                "type_text" -> ScreenAccessService.Tools.type(str("text"))
+                "scroll" -> ScreenAccessService.Tools.scroll(str("direction") == "down")
+                "go_back" -> ScreenAccessService.Tools.back()
                 else -> error("Tool not permitted")
             }
             result.put("success", true).put("data", outcome.data).put("requiresUserAction", outcome.requiresUserAction)
