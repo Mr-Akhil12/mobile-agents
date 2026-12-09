@@ -106,6 +106,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun deleteMemory(id: Long) { if (!state.value.busy) viewModelScope.launch { dao.deleteMemory(id) } }
     private fun status(text: String) { mutable.update { it.copy(status = text) } }
+    /** After a load, prefill the system prompt + tools in the background so the first turn of a new chat skips it. */
+    private fun warmHead() {
+        viewModelScope.launch {
+            val snapshot = settings.value.copy(thinking = settings.value.thinking && state.value.supportsThinking)
+            agent.warm(viewModelScope, snapshot, dao.allMemories().map { it.content })
+        }
+    }
     fun load() {
         if (state.value.busy) return
         job = viewModelScope.launch {
@@ -113,7 +120,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val file = models.activeFile() ?: error("Import a text model for ${models.activeLabel()} first")
                 InferenceRepository.load(file.path); val thinking = InferenceRepository.supportsThinking()
-                mutable.update { it.copy(loaded = true, supportsThinking = thinking, status = "Ready · ${models.activeLabel()} · on-device CPU") }
+                mutable.update { it.copy(loaded = true, supportsThinking = thinking, status = "Ready · ${models.activeLabel()} · on-device CPU") }; warmHead()
             }
             catch (e: CancellationException) { status("Load cancelled"); throw e }
             catch (e: Exception) { status(e.message ?: "Model load failed") }
@@ -138,7 +145,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 status("SHA-256 verified. Loading native model")
                 InferenceRepository.load(models.model.path)
                 val thinking = InferenceRepository.supportsThinking()
-                mutable.update { it.copy(loaded = true, supportsThinking = thinking, status = "Ready · verified local model") }
+                mutable.update { it.copy(loaded = true, supportsThinking = thinking, status = "Ready · verified local model") }; warmHead()
             } catch (e: CancellationException) { status("Import cancelled"); throw e }
             catch (e: Exception) { mutable.update { it.copy(importErrors = it.importErrors + ("text" to (e.message ?: "Import failed")), status = "Text import failed · see Models") } }
             finally { refreshModels(); mutable.update { it.copy(busy = false, importTarget = null) } }
@@ -156,7 +163,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 status("Custom model copied (SHA-256 ${info.sha256.take(12)}…). Loading")
                 InferenceRepository.load(models.customModel.path)
                 val thinking = InferenceRepository.supportsThinking()
-                mutable.update { it.copy(loaded = true, supportsThinking = thinking, status = "Ready · ${models.activeLabel()}") }
+                mutable.update { it.copy(loaded = true, supportsThinking = thinking, status = "Ready · ${models.activeLabel()}") }; warmHead()
             } catch (e: CancellationException) { status("Import cancelled"); throw e }
             catch (e: Exception) { mutable.update { it.copy(importErrors = it.importErrors + ("custom" to (e.message ?: "Import failed")), status = "Custom import failed · see Models") } }
             finally { refreshModels(); mutable.update { it.copy(busy = false, importTarget = null) } }
@@ -174,7 +181,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val file = models.activeFile() ?: error("Import a text model for ${models.activeLabel()} first")
                 InferenceRepository.load(file.path)
                 val thinking = InferenceRepository.supportsThinking()
-                mutable.update { it.copy(loaded = true, supportsThinking = thinking, status = "Ready · ${models.activeLabel()}") }
+                mutable.update { it.copy(loaded = true, supportsThinking = thinking, status = "Ready · ${models.activeLabel()}") }; warmHead()
             } catch (e: CancellationException) { status("Model switch cancelled"); throw e }
             catch (e: Exception) { status(e.message ?: "Model load failed") }
             finally { mutable.update { it.copy(busy = false) } }
@@ -271,7 +278,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     val textFile = models.activeFile()
                     if (!disposed && textFile != null) {
                         status("Restoring text model")
-                        try { InferenceRepository.load(textFile.path); val supports = InferenceRepository.supportsThinking(); mutable.update { it.copy(loaded = true, supportsThinking = supports) } }
+                        try { InferenceRepository.load(textFile.path); val supports = InferenceRepository.supportsThinking(); mutable.update { it.copy(loaded = true, supportsThinking = supports) }; warmHead() }
                         catch (e: Exception) { finalStatus += " · Text model reload failed: ${e.message}" }
                     }
                     mutable.update { it.copy(busy = false, voiceBusy = false, recording = false, status = finalStatus) }

@@ -26,13 +26,28 @@ public:
     std::string generate(const std::string & messages, const std::string & tools,
                          const std::function<void(const std::string &)> & on_content,
                          const GenerationOptions & options = {});
+    /** Prefill the system message + tools ("head") shared by every conversation, so the first turn skips it. */
+    void warm(const std::string & messages, const std::string & tools, bool thinking);
+    /** Abort an in-flight warm() only; never affects generate(). */
+    void stop_warm() { warm_stop.store(true); }
+    bool aborting() const { return cancelled.load() || (warming.load() && warm_stop.load()); }
 private:
     std::mutex mutex;
     std::atomic<bool> cancelled{false};
+    std::atomic<bool> warming{false};
+    std::atomic<bool> warm_stop{false};
     llama_model * model = nullptr;
     llama_context * context = nullptr;
     common_chat_templates_ptr templates;
+    // Last full prompt (minus its final token) and the shared head. Process-local only, never written to disk.
     std::vector<llama_token> cached_prompt;
     std::vector<uint8_t> cached_state;
+    std::vector<llama_token> head_prompt;
+    std::vector<uint8_t> head_state;
     void release();
+    common_chat_templates_inputs make_input(const std::string & messages, const std::string & tools, bool thinking) const;
+    std::vector<llama_token> tokenize(const common_chat_templates_inputs & input) const;
+    std::vector<llama_token> head_tokens(const common_chat_templates_inputs & input) const;
+    void prefill(std::vector<llama_token> & tokens, size_t from, size_t to);
+    bool snapshot(std::vector<uint8_t> & state, std::vector<llama_token> & prompt, const std::vector<llama_token> & tokens, size_t n);
 };

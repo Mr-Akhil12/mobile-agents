@@ -22,12 +22,14 @@ class AgentSpecTest {
     @Test fun modelOnlySeesImplementedTools() {
         val defs = JSONArray(spec.definitions(ToolRegistry.IMPLEMENTED))
         val names = (0 until defs.length()).map { defs.getJSONObject(it).getJSONObject("function").getString("name") }
-        assertEquals(listOf("get_local_time", "get_battery_status"), names)
+        assertEquals(spec.tools.map { it.name }.filter { it in ToolRegistry.IMPLEMENTED }, names)
+        assertEquals(13, names.size)
         assertFalse(defs.toString().contains("risk"))
     }
     @Test fun plannedToolsAreNotExecutableYet() {
         val policy = ToolPolicy(spec, ToolRegistry.IMPLEMENTED)
-        assertThrows(IllegalArgumentException::class.java) { policy.validate("send_message", """{"app":"sms","contact":"Ann","text":"hi"}""") }
+        assertThrows(IllegalArgumentException::class.java) { policy.validate("read_screen", "{}") }
+        assertThrows(IllegalArgumentException::class.java) { policy.validate("tap_element", """{"element_id":1}""") }
     }
     @Test fun validArgumentsForEveryArgumentShape() {
         assertEquals(mapOf("seconds" to 2700L, "label" to "Cake"), all.validate("set_timer", """{"seconds": 2700, "label": "Cake"}"""))

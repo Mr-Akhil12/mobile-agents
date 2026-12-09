@@ -249,6 +249,11 @@ class LocalValidationRunner : Instrumentation() {
             val stats = warm.getJSONObject("local_metrics")
             check(stats.getLong("reused_prompt_tokens") > 0)
             check(stats.getLong("prompt_tokens") < stats.getLong("prompt_total_tokens"))
+            // A different conversation shares only the system head: it must reuse that, not start cold.
+            val newChat = JSONObject(InferenceRepository.generate(prompt.replace("Reply with only the word LOCAL.", "Reply with only the word READY."), "[]") {})
+            val newChatStats = newChat.getJSONObject("local_metrics")
+            check(newChatStats.getLong("reused_prompt_tokens") > 0) { "New conversation did not reuse the system head" }
+            evidence.put("newConversationPrefill", newChatStats)
             val changed = JSONObject(InferenceRepository.generate(prompt.replace("You are a local assistant", "Different system instructions: you are a local assistant"), "[]") {})
             check(changed.getJSONObject("local_metrics").getLong("reused_prompt_tokens") == 0L)
             check(changed.optString("content").contains("LOCAL"))
@@ -663,12 +668,15 @@ class LocalValidationRunner : Instrumentation() {
         waitNode { it.isEditable && it.text?.toString() == text }
         clickText("Send")
     }
+    private val UI_TURN_TIMEOUT_MS = 360_000L
     private suspend fun completedUiTurn(text: String): ChatMessage {
         val db = Room.databaseBuilder(targetContext, ChatDatabase::class.java, "lfm-chats.db").build()
         try {
             val before = db.messages().all().lastOrNull()?.id ?: 0L
             sendFromUi(text)
-            val end = SystemClock.elapsedRealtime() + 180000
+            // A cold turn prefills the system prompt + tool definitions (~1,100 tokens with the device tools) and the
+            // x86 emulator ingests ~7 tokens/s, so a first turn after a load or restart needs well over 180 s here.
+            val end = SystemClock.elapsedRealtime() + UI_TURN_TIMEOUT_MS
             while (SystemClock.elapsedRealtime() < end) {
                 val fresh = db.messages().all().filter { it.id > before }
                 fresh.firstOrNull { it.role == "error" }?.let { error("App rejected turn: ${it.content}") }
@@ -678,7 +686,7 @@ class LocalValidationRunner : Instrumentation() {
                 }
                 SystemClock.sleep(200)
             }
-            error("No new persisted assistant reply within 180 seconds")
+            error("No new persisted assistant reply within ${UI_TURN_TIMEOUT_MS / 1000} seconds")
         } finally { db.close() }
     }
     private fun dumpUi() {
