@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
         setContent { LocalAgentsTheme { ChatScreen(vm) } }
     }
     override fun onStart() { super.onStart(); if (::chatVm.isInitialized) chatVm.onForeground(true) }
-    override fun onStop() { if (::chatVm.isInitialized) chatVm.onForeground(false); super.onStop() }
+    override fun onStop() { if (::chatVm.isInitialized) chatVm.onForeground(false); dev.lfm.mobile.diagnostics.LogUploader.flushSoon(); super.onStop() }
 }
 
 private data class ChatItem(val rows: List<ChatMessage>) {
@@ -92,6 +92,7 @@ private fun ChatScreen(vm: ChatViewModel) {
     var showControls by remember { mutableStateOf(false) }
     var showMemory by remember { mutableStateOf(false) }
     var showAccess by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var showUpdates by remember { mutableStateOf(false) }
     val update by vm.updates.state.collectAsStateWithLifecycle()
@@ -135,6 +136,7 @@ private fun ChatScreen(vm: ChatViewModel) {
                 TextButton(onClick = { showModels = true; scope.launch { drawer.close() } }) { Text("Models") }
                 TextButton(enabled = !state.busy, onClick = { showMemory = true; scope.launch { drawer.close() } }) { Text("Memory") }
                 TextButton(onClick = { showAccess = true; scope.launch { drawer.close() } }) { Text("Device access") }
+                TextButton(onClick = { showDiagnostics = true; scope.launch { drawer.close() } }) { Text("Diagnostics") }
                 TextButton(enabled = !state.busy, onClick = { showControls = true; scope.launch { drawer.close() } }) { Text("Controls") }
                 Text("Private · On-device", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -153,6 +155,7 @@ private fun ChatScreen(vm: ChatViewModel) {
                             DropdownMenuItem(text = { Text("Controls") }, enabled = !state.busy, onClick = { menu = false; showControls = true })
                             DropdownMenuItem(text = { Text("Memory") }, enabled = !state.busy, onClick = { menu = false; showMemory = true })
                             DropdownMenuItem(text = { Text("Device access") }, onClick = { menu = false; showAccess = true })
+                            DropdownMenuItem(text = { Text("Diagnostics") }, onClick = { menu = false; showDiagnostics = true })
                             DropdownMenuItem(text = { Text("App updates") }, onClick = { menu = false; showUpdates = true })
                             DropdownMenuItem(text = { Text("Clear chat") }, enabled = !state.busy, onClick = { menu = false; confirmClear = true })
                         }
@@ -236,6 +239,7 @@ private fun ChatScreen(vm: ChatViewModel) {
     if (showControls) AgentControls(vm, onDismiss = { showControls = false })
     if (showMemory) MemoryDialog(vm, onDismiss = { showMemory = false })
     if (showAccess) DeviceAccessDialog(onDismiss = { showAccess = false })
+    if (showDiagnostics) DiagnosticsDialog(onDismiss = { showDiagnostics = false })
     if (showModels) AlertDialog(onDismissRequest = { showModels = false }, title = { Text("On-device models") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (state.importTarget != null) TextButton(onClick = vm::cancel) { Text("Cancel import") }

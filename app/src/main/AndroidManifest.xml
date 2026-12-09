@@ -17,7 +17,8 @@
         <package android:name="org.telegram.messenger"/>
         <package android:name="org.thoughtcrime.securesms"/>
     </queries>
-    <application android:label="@string/app_name" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:supportsRtl="true" android:theme="@style/Theme.LocalAgents" android:usesCleartextTraffic="false">
+    <application android:name=".LocalAgentsApp" android:label="@string/app_name" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:supportsRtl="true" android:theme="@style/Theme.LocalAgents" android:usesCleartextTraffic="false">
+        <provider android:name=".diagnostics.LogExportProvider" android:authorities="${applicationId}.logs" android:exported="false" android:grantUriPermissions="true"/>
         <provider android:name=".updates.UpdateApkProvider" android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true"/>
         <service android:name=".tools.ScreenAccessService" android:exported="true"
             android:label="@string/screen_control_label"
